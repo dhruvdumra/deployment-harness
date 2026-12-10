@@ -1,0 +1,42 @@
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X main.version=$(VERSION)
+
+.PHONY: all build test test-race test-kind vet fmt fmt-check lint check lab-up lab-down clean
+
+all: lint test build
+
+build: ## Build bin/devops-mcp
+	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/devops-mcp ./cmd/devops-mcp
+
+test: ## Unit tests (no cluster needed)
+	go test ./...
+
+test-race:
+	go test -race ./...
+
+test-kind: ## Integration tests against the kind lab (run `make lab-up` first)
+	go test -tags kind -count=1 -v ./internal/tools/k8s/
+
+vet:
+	go vet ./...
+	go vet -tags kind ./...
+
+fmt:
+	gofmt -w .
+
+fmt-check:
+	@out="$$(gofmt -l .)"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+lint: fmt-check vet
+
+check: build ## Validate config and kubectl contexts
+	./bin/devops-mcp -check
+
+lab-up: ## Create kind clusters (dev, prod) with broken demo workloads
+	./scripts/lab-up.sh
+
+lab-down:
+	./scripts/lab-down.sh
+
+clean:
+	rm -rf bin dist coverage.out

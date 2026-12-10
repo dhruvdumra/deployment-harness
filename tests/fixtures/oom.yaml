@@ -1,0 +1,39 @@
+# Scenario: OOMKilled.
+#
+# Expected diagnosis: report-worker tries to hold ~300 MiB in memory under a
+# 100 MiB limit, so the kernel kills it (last termination reason OOMKilled,
+# exit code 137). The fix is to raise the memory limit or make the worker
+# stream its data instead of loading it all at once.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-worker
+  namespace: demo
+  labels: {app: report-worker, scenario: oom}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: report-worker}
+  template:
+    metadata:
+      labels: {app: report-worker, scenario: oom}
+    spec:
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command: ["sh", "-c"]
+          args:
+            - |
+              echo "report-worker: building monthly revenue report"
+              echo "loading all 2026 order rows into memory (~300MB)..."
+              # dd reads into a single 300 MiB buffer, touching every page. exec makes
+              # it the container's main process, so the OOM kill ends the container.
+              exec dd if=/dev/zero of=/dev/null bs=300M count=1
+          resources:
+            requests: {cpu: 10m, memory: 50Mi}
+            limits: {memory: 100Mi}

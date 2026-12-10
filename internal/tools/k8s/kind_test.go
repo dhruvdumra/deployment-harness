@@ -1,0 +1,177 @@
+//go:build kind
+
+// Integration test against the local kind lab. Run `make lab-up`, then
+// `make test-kind` (go test -tags kind ./internal/tools/k8s/).
+package k8s
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/dhruvdumra/deployment-harness/internal/audit"
+	"github.com/dhruvdumra/deployment-harness/internal/config"
+	"github.com/dhruvdumra/deployment-harness/internal/executor"
+	"github.com/dhruvdumra/deployment-harness/internal/toolkit"
+)
+
+const (
+	labEnv    = "dev"
+	labNS     = "demo"
+	dbSecret  = "s3cr3t-do-not-leak"   // tests/fixtures/crashloop.yaml
+	awsKeyID  = "AKIAIOSFODNN7EXAMPLE" // tests/fixtures/crashloop.yaml
+	labTimout = 5 * time.Minute
+)
+
+func labTools(t *testing.T) *Tools {
+	t.Helper()
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		t.Skip("kubectl not installed")
+	}
+	cfg, err := config.Load(filepath.Join("..", "..", "..", "config", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := cfg.Env(labEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contexts, err := exec.Command("kubectl", "config", "get-contexts", "--output=name").Output()
+	if err != nil || !slices.Contains(strings.Fields(string(contexts)), env.K8sContext) {
+		t.Skipf("context %s not found; run `make lab-up` first", env.K8sContext)
+	}
+	al, err := audit.New(filepath.Join(t.TempDir(), "audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(&toolkit.Toolkit{
+		Server: mcp.NewServer(&mcp.Implementation{Name: "kind-test", Version: "v0"}, nil),
+		Config: cfg,
+		Runner: &executor.Executor{Timeout: cfg.Limits.CommandTimeout(), MaxOutputChars: cfg.Limits.MaxOutputChars},
+		Audit:  al,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+}
+
+func assertNoSecrets(t *testing.T, what string, v any) {
+	t.Helper()
+	b, _ := json.Marshal(v)
+	for _, s := range []string{dbSecret, awsKeyID} {
+		if strings.Contains(string(b), s) {
+			t.Errorf("%s leaked %q", what, s)
+		}
+	}
+}
+
+func TestKindLab(t *testing.T) {
+	tools := labTools(t)
+	ctx := context.Background()
+
+	scenarios := map[string]func(PodSummary) bool{
+		"checkout-api-": func(p PodSummary) bool { // crashloop: restarted after exit 1
+			lt := p.Containers[0].LastTermination
+			return p.Restarts >= 1 && lt != nil && lt.ExitCode != nil && *lt.ExitCode == 1
+		},
+		"report-worker-": func(p PodSummary) bool { // OOM
+			c := p.Containers[0]
+			return p.Status == "OOMKilled" || (c.LastTermination != nil && c.LastTermination.Reason == "OOMKilled")
+		},
+		"notification-svc-": func(p PodSummary) bool { // bad image
+			return p.Status == "ImagePullBackOff" || p.Status == "ErrImagePull"
+		},
+		"frontend-": func(p PodSummary) bool { return p.Status == "Running" && p.Ready == "1/1" },
+	}
+
+	found := map[string]PodSummary{}
+	deadline := time.Now().Add(labTimout)
+	for len(found) < len(scenarios) {
+		out, err := tools.GetPods(ctx, GetPodsInput{Env: labEnv, Namespace: labNS})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for prefix, ok := range scenarios {
+			for _, p := range out.Pods {
+				if strings.HasPrefix(p.Name, prefix) && len(p.Containers) > 0 && ok(p) {
+					found[prefix] = p
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for scenarios; reached: %v; pods: %+v", keys(found), out.Pods)
+		}
+		if len(found) < len(scenarios) {
+			time.Sleep(5 * time.Second)
+		}
+	}
+
+	crash := found["checkout-api-"].Name
+	logs, err := tools.Logs(ctx, LogsInput{Env: labEnv, Namespace: labNS, Pod: crash, Previous: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.Logs, "DATABASE_URL is not set") || !strings.Contains(logs.Logs, "[REDACTED]") {
+		t.Errorf("crashloop logs = %q", logs.Logs)
+	}
+	assertNoSecrets(t, "k8s_logs", logs)
+
+	secret, err := tools.Describe(ctx, DescribeInput{Env: labEnv, Namespace: labNS, Kind: "secret", Name: "checkout-db-credentials"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(secret.SecretKeys, ",") != "password,username" {
+		t.Errorf("secret keys = %v", secret.SecretKeys)
+	}
+	assertNoSecrets(t, "k8s_describe secret", secret)
+
+	pod, err := tools.Describe(ctx, DescribeInput{Env: labEnv, Namespace: labNS, Kind: "pod", Name: crash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pod.Describe, "checkout-api") {
+		t.Errorf("describe = %q", pod.Describe)
+	}
+	assertNoSecrets(t, "k8s_describe pod", pod)
+
+	events, err := tools.Events(ctx, EventsInput{Env: labEnv, Namespace: labNS, FieldSelector: "type=Warning"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reasons := map[string]bool{}
+	for _, e := range events.Events {
+		reasons[e.Reason] = true
+	}
+	if !reasons["BackOff"] && !reasons["Failed"] {
+		t.Errorf("expected BackOff/Failed warnings, got %v", reasons)
+	}
+
+	deps, err := tools.GetDeployments(ctx, GetDeploymentsInput{Env: labEnv, Namespace: labNS})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range deps.Deployments {
+		if d.Name == "checkout-api" && d.Ready != "0/1" {
+			t.Errorf("checkout-api ready = %s, want 0/1", d.Ready)
+		}
+		if d.Name == "frontend" && d.Ready != "2/2" {
+			t.Errorf("frontend ready = %s, want 2/2", d.Ready)
+		}
+	}
+}
+
+func keys[V any](m map[string]V) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}

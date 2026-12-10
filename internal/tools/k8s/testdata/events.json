@@ -1,0 +1,33 @@
+{
+  "items": [
+    {
+      "metadata": {"name": "e1", "creationTimestamp": "2026-12-10T11:51:00Z"},
+      "involvedObject": {"kind": "Pod", "name": "checkout-api-6d8f7b9c4-x2k9p"},
+      "reason": "Pulled", "type": "Normal", "count": 1,
+      "message": "Container image \"busybox:1.36\" already present on machine",
+      "firstTimestamp": "2026-12-10T11:51:00Z", "lastTimestamp": "2026-12-10T11:51:00Z"
+    },
+    {
+      "metadata": {"name": "e2", "creationTimestamp": "2026-12-10T11:52:00Z"},
+      "involvedObject": {"kind": "Pod", "name": "checkout-api-6d8f7b9c4-x2k9p"},
+      "reason": "BackOff", "type": "Warning", "count": 25,
+      "message": "Back-off restarting failed container api in pod checkout-api-6d8f7b9c4-x2k9p_demo",
+      "firstTimestamp": "2026-12-10T11:52:00Z", "lastTimestamp": "2026-12-10T11:59:00Z"
+    },
+    {
+      "metadata": {"name": "e3", "creationTimestamp": "2026-12-10T11:59:40Z"},
+      "involvedObject": {"kind": "Pod", "name": "notification-svc-7f6c5d4b3-m3n4b"},
+      "reason": "Failed", "type": "Warning",
+      "message": "Failed to pull image \"nginx:1.27-alpne\": not found",
+      "eventTime": "2026-12-10T11:59:40.123456Z", "firstTimestamp": null, "lastTimestamp": null,
+      "series": {"count": 4, "lastObservedTime": "2026-12-10T11:59:50.000000Z"}
+    },
+    {
+      "metadata": {"name": "e4", "creationTimestamp": "2026-12-10T11:58:30Z"},
+      "involvedObject": {"kind": "Pod", "name": "unschedulable-pod"},
+      "reason": "FailedScheduling", "type": "Warning",
+      "message": "0/1 nodes are available: 1 Insufficient memory.",
+      "eventTime": "", "firstTimestamp": null, "lastTimestamp": null
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "devops": {
+      "command": "go",
+      "args": ["run", "./cmd/devops-mcp"],
+      "env": { "DEVOPS_CONFIG": "config/config.yaml" }
+    }
+  }
+}

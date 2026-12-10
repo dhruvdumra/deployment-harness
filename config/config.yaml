@@ -1,0 +1,40 @@
+# Environments the devops MCP server may touch. Every infra tool takes an explicit
+# `env` that must be one of these keys; there is no implicit "current context".
+#
+# The contexts below match the local test lab (scripts/lab-up.sh). Point them at
+# real clusters (e.g. eks-staging / eks-prod) when you're ready.
+environments:
+  dev:
+    k8s_context: kind-dev
+    aws_profile: dev
+    terraform_dirs: [infra/envs/dev]
+    autonomy: high          # (Phase 2) write tools allowed without approval
+  staging:
+    k8s_context: kind-staging
+    aws_profile: staging
+    terraform_dirs: [infra/envs/staging]
+    autonomy: medium        # (Phase 2) write tools need approval
+  prod:
+    k8s_context: kind-prod
+    aws_profile: prod
+    terraform_dirs: [infra/envs/prod]
+    autonomy: low           # (Phase 2) write needs approval, destructive denied
+
+# Only `k8s` is implemented in Phase 1; the rest are parsed but ignored.
+modules:
+  k8s: true
+  terraform: false
+  aws: false
+  github: { enabled: false, repo: "myorg/myapp" }
+  prometheus: { enabled: false, url: "http://prometheus:9090" }
+  loki: { enabled: false, url: "http://loki:3100" }
+
+limits:
+  max_output_chars: 20000
+  command_timeout_sec: 120
+  max_log_lines: 500
+  max_events: 50
+
+audit:
+  # Relative paths resolve against the project root (the parent of config/).
+  path: audit/audit.jsonl

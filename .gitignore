@@ -1,0 +1,15 @@
+# Build output
+/bin/
+/dist/
+*.test
+coverage.out
+
+# Audit logs are local records of what the agent did; never commit them.
+/audit/*.jsonl
+
+# Never commit credentials
+*.kubeconfig
+kubeconfig*
+.env
+
+.DS_Store
