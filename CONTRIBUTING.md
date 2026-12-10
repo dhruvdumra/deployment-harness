@@ -63,6 +63,10 @@ the same checks plus the kind integration test.
   metacharacters) and assert the runner was never called.
 - New redaction patterns need positive cases and non-secret cases that must
   stay untouched.
+- Never commit realistic-looking credentials, not even fake ones: GitHub
+  reports them as leaked secrets on public repositories. Use the provider's
+  documented example values and assemble them from pieces
+  (`"AKIA" + "IOSFODNN7EXAMPLE"`) so no scanner sees a contiguous token.
 - If behavior depends on a real cluster, extend `internal/tools/k8s/kind_test.go`
   or add a fixture under `tests/fixtures/` with an "expected diagnosis" comment.
 

@@ -27,8 +27,8 @@ import (
 const (
 	labEnv    = "dev"
 	labNS     = "demo"
-	dbSecret  = "s3cr3t-do-not-leak"   // tests/fixtures/crashloop.yaml
-	awsKeyID  = "AKIAIOSFODNN7EXAMPLE" // tests/fixtures/crashloop.yaml
+	dbSecret  = "s3cr3t-do-not-leak"        // tests/fixtures/crashloop.yaml
+	awsKeyID  = "AKIA" + "IOSFODNN7EXAMPLE" // tests/fixtures/crashloop.yaml (assembled so scanners don't flag it)
 	labTimout = 5 * time.Minute
 )
 
