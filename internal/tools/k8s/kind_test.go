@@ -25,11 +25,11 @@ import (
 )
 
 const (
-	labEnv    = "dev"
-	labNS     = "demo"
-	dbSecret  = "s3cr3t-do-not-leak"        // tests/fixtures/crashloop.yaml
-	awsKeyID  = "AKIA" + "IOSFODNN7EXAMPLE" // tests/fixtures/crashloop.yaml (assembled so scanners don't flag it)
-	labTimout = 5 * time.Minute
+	labEnv     = "dev"
+	labNS      = "demo"
+	dbSecret   = "s3cr3t-do-not-leak"        // tests/fixtures/crashloop.yaml
+	awsKeyID   = "AKIA" + "IOSFODNN7EXAMPLE" // tests/fixtures/crashloop.yaml (assembled so scanners don't flag it)
+	labTimeout = 5 * time.Minute
 )
 
 func labTools(t *testing.T) *Tools {
@@ -92,7 +92,7 @@ func TestKindLab(t *testing.T) {
 	}
 
 	found := map[string]PodSummary{}
-	deadline := time.Now().Add(labTimout)
+	deadline := time.Now().Add(labTimeout)
 	for len(found) < len(scenarios) {
 		out, err := tools.GetPods(ctx, GetPodsInput{Env: labEnv, Namespace: labNS})
 		if err != nil {
@@ -113,13 +113,24 @@ func TestKindLab(t *testing.T) {
 		}
 	}
 
+	// While a crash loop restarts, the previous instance can already be gone
+	// (k8s_logs then returns an error); it reappears after the next restart.
 	crash := found["checkout-api-"].Name
-	logs, err := tools.Logs(ctx, LogsInput{Env: labEnv, Namespace: labNS, Pod: crash, Previous: true})
-	if err != nil {
-		t.Fatal(err)
+	var logs LogsOutput
+	logsDeadline := time.Now().Add(3 * time.Minute)
+	for {
+		var err error
+		logs, err = tools.Logs(ctx, LogsInput{Env: labEnv, Namespace: labNS, Pod: crash, Previous: true})
+		if err == nil && strings.Contains(logs.Logs, "DATABASE_URL is not set") {
+			break
+		}
+		if time.Now().After(logsDeadline) {
+			t.Fatalf("previous logs never became available: err=%v logs=%q", err, logs.Logs)
+		}
+		time.Sleep(5 * time.Second)
 	}
-	if !strings.Contains(logs.Logs, "DATABASE_URL is not set") || !strings.Contains(logs.Logs, "[REDACTED]") {
-		t.Errorf("crashloop logs = %q", logs.Logs)
+	if !strings.Contains(logs.Logs, "[REDACTED]") {
+		t.Errorf("crashloop logs should contain redactions: %q", logs.Logs)
 	}
 	assertNoSecrets(t, "k8s_logs", logs)
 

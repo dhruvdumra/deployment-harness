@@ -276,6 +276,20 @@ func TestLogsArguments(t *testing.T) {
 	}
 }
 
+func TestLogsUnavailableIsAnError(t *testing.T) {
+	r := &fakeRunner{respond: ok("unable to retrieve container logs for containerd://03f8f264effa\n")}
+	_, err := newTools(t, r).Logs(context.Background(), LogsInput{Env: "dev", Namespace: "demo", Pod: "p", Previous: true})
+	if err == nil || !strings.Contains(err.Error(), "previous container instance's logs") || !strings.Contains(err.Error(), "retry") {
+		t.Errorf("err = %v", err)
+	}
+
+	// The same words inside real multi-line logs are just logs.
+	r = &fakeRunner{respond: ok("unable to retrieve container logs for x\nsecond line\n")}
+	if _, err := newTools(t, r).Logs(context.Background(), LogsInput{Env: "dev", Namespace: "demo", Pod: "p"}); err != nil {
+		t.Errorf("multi-line logs must not be treated as unavailable: %v", err)
+	}
+}
+
 func TestInputValidationBlocksInjection(t *testing.T) {
 	ctx := context.Background()
 	r := &fakeRunner{}
