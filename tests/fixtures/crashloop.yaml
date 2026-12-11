@@ -61,6 +61,11 @@ spec:
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef: {name: checkout-db-credentials, key: password}
+          # The app dies before it ever listens, so this probe never passes and
+          # the deployment stays at 0/1 ready, as a real crash-looping service would.
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            periodSeconds: 5
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {memory: 32Mi}

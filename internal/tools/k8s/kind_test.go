@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -164,17 +165,30 @@ func TestKindLab(t *testing.T) {
 		t.Errorf("expected BackOff/Failed warnings, got %v", reasons)
 	}
 
-	deps, err := tools.GetDeployments(ctx, GetDeploymentsInput{Env: labEnv, Namespace: labNS})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range deps.Deployments {
-		if d.Name == "checkout-api" && d.Ready != "0/1" {
-			t.Errorf("checkout-api ready = %s, want 0/1", d.Ready)
+	// Readiness settles on its own schedule (frontend's second replica can
+	// still be starting), so poll for the expected state instead of asserting
+	// one snapshot.
+	want := map[string]string{"checkout-api": "0/1", "frontend": "2/2"}
+	var got map[string]string
+	depsDeadline := time.Now().Add(2 * time.Minute)
+	for {
+		deps, err := tools.GetDeployments(ctx, GetDeploymentsInput{Env: labEnv, Namespace: labNS})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if d.Name == "frontend" && d.Ready != "2/2" {
-			t.Errorf("frontend ready = %s, want 2/2", d.Ready)
+		got = map[string]string{}
+		for _, d := range deps.Deployments {
+			if _, ok := want[d.Name]; ok {
+				got[d.Name] = d.Ready
+			}
 		}
+		if maps.Equal(got, want) {
+			break
+		}
+		if time.Now().After(depsDeadline) {
+			t.Fatalf("deployments ready = %v, want %v", got, want)
+		}
+		time.Sleep(5 * time.Second)
 	}
 }
 
