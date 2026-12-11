@@ -17,11 +17,12 @@ import (
 
 // Status values.
 const (
-	StatusOK    = "ok"
-	StatusError = "error"
+	StatusOK     = "ok"
+	StatusError  = "error"
+	StatusDenied = "denied" // refused by policy
 )
 
-// Event is one tool call to record.
+// Event is one tool call (or approval decision) to record.
 type Event struct {
 	Tool     string
 	Env      string
@@ -30,7 +31,12 @@ type Event struct {
 	Result   any // hashed, never stored
 	Error    string
 	Duration time.Duration
-	Approver string // empty until approvals exist (Phase 2)
+	// Approver of the change this call applied, approved or rejected.
+	Approver string
+	ChangeID string
+	Risk     string
+	// Decision is the policy effect: allow, needs_approval or deny.
+	Decision string
 }
 
 // Entry is the JSON line written to the log.
@@ -40,6 +46,9 @@ type Entry struct {
 	Env        string  `json:"env,omitempty"`
 	Args       any     `json:"args"`
 	Status     string  `json:"status"`
+	ChangeID   string  `json:"change_id,omitempty"`
+	Risk       string  `json:"risk,omitempty"`
+	Decision   string  `json:"decision,omitempty"`
 	ResultHash string  `json:"result_hash,omitempty"`
 	Error      string  `json:"error,omitempty"`
 	DurationMS int64   `json:"duration_ms"`
@@ -84,6 +93,9 @@ func (l *Logger) Record(ev Event) error {
 		Env:        ev.Env,
 		Args:       args,
 		Status:     ev.Status,
+		ChangeID:   ev.ChangeID,
+		Risk:       ev.Risk,
+		Decision:   ev.Decision,
 		Error:      redact.String(ev.Error),
 		DurationMS: ev.Duration.Milliseconds(),
 	}

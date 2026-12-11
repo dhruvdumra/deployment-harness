@@ -8,19 +8,25 @@ environments:
     k8s_context: kind-dev
     aws_profile: dev
     terraform_dirs: [infra/envs/dev]
-    autonomy: high          # (Phase 2) write tools allowed without approval
-  staging:
-    k8s_context: kind-staging
-    aws_profile: staging
-    terraform_dirs: [infra/envs/staging]
-    autonomy: medium        # (Phase 2) write tools need approval
+    autonomy: high          # writes apply without approval; destructive changes need it
+  # A middle tier, for a staging cluster of your own:
+  # staging:
+  #   k8s_context: eks-staging
+  #   autonomy: medium      # writes and destructive changes need approval
   prod:
     k8s_context: kind-prod
+    # Least privilege: read tools use k8s_context; dry runs, re-checks and
+    # applies use k8s_write_context. Give the read context a read-only role
+    # and the write context only what the propose_* tools need (README: RBAC).
+    # k8s_write_context: kind-prod-deployer
     aws_profile: prod
     terraform_dirs: [infra/envs/prod]
-    autonomy: low           # (Phase 2) write needs approval, destructive denied
+    autonomy: low           # writes need approval; destructive changes are denied
 
-# Only `k8s` is implemented in Phase 1; the rest are parsed but ignored.
+# What each autonomy level means, and the rules that hold everywhere, live in
+# policy.yaml next to this file.
+
+# Only `k8s` is implemented so far; the rest are parsed but ignored.
 modules:
   k8s: true
   terraform: false
@@ -34,7 +40,13 @@ limits:
   command_timeout_sec: 120
   max_log_lines: 500
   max_events: 50
+  max_replicas: 50          # the most propose_k8s_scale will ask for
 
 audit:
   # Relative paths resolve against the project root (the parent of config/).
   path: audit/audit.jsonl
+
+changes:
+  # Proposed changes, one JSON file each. devops-approve reads the same
+  # directory, so both must use this config. Relative to the project root.
+  dir: state/changes

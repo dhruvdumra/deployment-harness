@@ -1,0 +1,49 @@
+# What the agent may do in each environment.
+#
+# Every tool has a risk: read, write or destructive. Every environment in
+# config.yaml has an autonomy level: high, medium or low. `rules` maps the two
+# to an effect:
+#
+#   allow           runs without a human (for mutations: the proposed change
+#                   is approved automatically and the agent can apply it)
+#   needs_approval  a human must approve the change with `devops-approve`
+#   deny            refused
+#
+# Without this file the server uses the same rules, built in. Run
+# `devops-mcp -check` to see the effective policy for each environment.
+
+# Risk of each tool. Tools not listed keep their built-in risk (listed by
+# `devops-mcp -check`). This file can raise a tool's risk (for example, treat
+# rollout restarts as destructive) but never lower it below the built-in level.
+# Patterns may use * and ?.
+risk_levels:
+  read: [k8s_get_*, k8s_describe, k8s_logs, k8s_events, k8s_rollout_history]
+  write: [propose_k8s_scale, propose_k8s_rollout_restart, propose_k8s_rollback]
+  destructive: []   # scaling to 0 replicas is always treated as destructive
+
+rules:
+  high:   { read: allow, write: allow,          destructive: needs_approval }
+  medium: { read: allow, write: needs_approval, destructive: needs_approval }
+  low:    { read: allow, write: needs_approval, destructive: deny }
+
+# Calls matching any rule here are denied in every environment. A rule can
+# select on env, tool, namespace, resource_kind and name (all that are set must
+# match; * and ? allowed). Rules apply to write and destructive calls unless
+# `risks` says otherwise, e.g. `risks: [read, write, destructive]` to also hide
+# a namespace from reads. Setting deny_always replaces this whole list.
+deny_always:
+  - namespace: kube-system
+    reason: system namespaces are never changed by the agent
+  - namespace: kube-public
+    reason: system namespaces are never changed by the agent
+  - namespace: kube-node-lease
+    reason: system namespaces are never changed by the agent
+  - resource_kind: Secret
+    reason: Secrets are never changed by the agent
+  # Examples:
+  # - { env: prod, name: "payments-*", reason: "the payments team owns these" }
+  # - { namespace: hr, risks: [read, write, destructive], reason: "contains PII" }
+
+# How long a proposed change stays valid. An expired change can't be approved
+# or applied; the agent has to propose it again against the current state.
+change_ttl: 15m

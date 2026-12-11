@@ -1,0 +1,15 @@
+# Lets devops-deployer change workloads in one namespace. Copy it once per
+# namespace the agent may change, and set metadata.namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: devops-harness-deployer
+  namespace: shop
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: devops-harness-deployer
+subjects:
+  - kind: ServiceAccount
+    name: devops-deployer
+    namespace: devops-harness

@@ -1,0 +1,46 @@
+# Least-privilege identity for changes (an environment's k8s_write_context):
+# exactly what the propose_* tools and apply_change use. Server-side dry runs
+# are authorized like real requests, so a proposal fails early, with nothing
+# recorded, if this identity may not make the change.
+#
+# The ClusterRole grants nothing by itself. Bind it per namespace with a
+# RoleBinding (deployer-binding.yaml) so the agent can change only the
+# namespaces you choose. internal/server/kind_test.go runs the whole change
+# flow with exactly these rules.
+#
+#   kubectl apply -f deploy/rbac/deployer.yaml
+#   kubectl apply -f deploy/rbac/deployer-binding.yaml   # edit the namespace first
+#   kubectl create token devops-deployer -n devops-harness --duration=24h
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: devops-harness
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: devops-deployer
+  namespace: devops-harness
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: devops-harness-deployer
+rules:
+  # Read the deployment before proposing and re-check it before applying;
+  # rollout restart and rollout undo patch its pod template.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "patch"]
+  # kubectl scale (with --current-replicas: get, then update).
+  - apiGroups: ["apps"]
+    resources: ["deployments/scale"]
+    verbs: ["get", "update", "patch"]
+  # Rollout history, and the revision a rollback goes back to.
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list"]
+  # Warn when an autoscaler would undo a manual scale.
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["list"]

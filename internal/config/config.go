@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,10 +20,22 @@ import (
 // EnvVar names the environment variable that points at the config file.
 const EnvVar = "DEVOPS_CONFIG"
 
-// DefaultPath is used when neither a flag nor $DEVOPS_CONFIG is given.
+// DefaultPath is tried when neither a flag nor $DEVOPS_CONFIG is given.
 const DefaultPath = "config/config.yaml"
 
-// Autonomy controls how much the agent may do without a human (enforced from Phase 2).
+// UserPath is tried last: $XDG_CONFIG_HOME/devops-mcp/config.yaml, usually
+// ~/.config/devops-mcp/config.yaml. It lets devops-approve find the config
+// from any directory.
+func UserPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "devops-mcp", "config.yaml")
+}
+
+// Autonomy controls how much the agent may do without a human; policy.yaml
+// maps each level to an effect per risk.
 type Autonomy string
 
 const (
@@ -34,11 +47,23 @@ const (
 // Environment is one target (dev, staging, prod, ...). Every infra tool takes an
 // explicit env name; there is no implicit "current context".
 type Environment struct {
-	K8sContext    string   `yaml:"k8s_context"`
-	Kubeconfig    string   `yaml:"kubeconfig"` // optional; default is kubectl's own lookup
-	AWSProfile    string   `yaml:"aws_profile"`
-	TerraformDirs []string `yaml:"terraform_dirs"`
-	Autonomy      Autonomy `yaml:"autonomy"`
+	K8sContext string `yaml:"k8s_context"`
+	// K8sWriteContext, if set, is used for everything a change does (its
+	// dry run, re-checks and apply), so read tools can run with read-only
+	// credentials. Defaults to K8sContext.
+	K8sWriteContext string   `yaml:"k8s_write_context"`
+	Kubeconfig      string   `yaml:"kubeconfig"` // optional; default is kubectl's own lookup
+	AWSProfile      string   `yaml:"aws_profile"`
+	TerraformDirs   []string `yaml:"terraform_dirs"`
+	Autonomy        Autonomy `yaml:"autonomy"`
+}
+
+// WriteContext is the kubectl context changes run with.
+func (e Environment) WriteContext() string {
+	if e.K8sWriteContext != "" {
+		return e.K8sWriteContext
+	}
+	return e.K8sContext
 }
 
 // ModuleGitHub configures the GitHub Actions module (Phase 6).
@@ -69,6 +94,9 @@ type Limits struct {
 	CommandTimeoutSec float64 `yaml:"command_timeout_sec"`
 	MaxLogLines       int     `yaml:"max_log_lines"`
 	MaxEvents         int     `yaml:"max_events"`
+	// MaxReplicas caps what propose_k8s_scale accepts, so a typo can't ask
+	// for thousands of pods.
+	MaxReplicas int `yaml:"max_replicas"`
 }
 
 // CommandTimeout returns the per-command timeout as a Duration.
@@ -81,12 +109,23 @@ type Audit struct {
 	Path string `yaml:"path"`
 }
 
+// Changes configures where proposed changes are kept.
+type Changes struct {
+	// Dir holds one JSON file per change. devops-mcp and devops-approve must
+	// use the same directory.
+	Dir string `yaml:"dir"`
+}
+
 // Config is the whole config file.
 type Config struct {
 	Environments map[string]Environment `yaml:"environments"`
 	Modules      Modules                `yaml:"modules"`
 	Limits       Limits                 `yaml:"limits"`
 	Audit        Audit                  `yaml:"audit"`
+	Changes      Changes                `yaml:"changes"`
+	// PolicyFile is policy.yaml. When empty, policy.yaml next to this file is
+	// used if it exists, and the built-in policy otherwise.
+	PolicyFile string `yaml:"policy_file"`
 
 	// Path is the absolute path the config was loaded from.
 	Path string `yaml:"-"`
@@ -104,20 +143,30 @@ func defaults() Config {
 			CommandTimeoutSec: 120,
 			MaxLogLines:       500,
 			MaxEvents:         50,
+			MaxReplicas:       50,
 		},
-		Audit: Audit{Path: "audit/audit.jsonl"},
+		Audit:   Audit{Path: "audit/audit.jsonl"},
+		Changes: Changes{Dir: "state/changes"},
 	}
 }
 
 var envNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
 
-// Load reads the config from path, or $DEVOPS_CONFIG, or config/config.yaml.
+// Load reads the config from path, or $DEVOPS_CONFIG, or config/config.yaml
+// in the working directory, or UserPath.
 func Load(path string) (*Config, error) {
 	if path == "" {
 		path = os.Getenv(EnvVar)
 	}
 	if path == "" {
 		path = DefaultPath
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+			if user := UserPath(); user != "" {
+				if _, err := os.Stat(user); err == nil {
+					path = user
+				}
+			}
+		}
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -125,6 +174,9 @@ func Load(path string) (*Config, error) {
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("no config at %s: pass -config, set $%s, or create %s or %s", abs, EnvVar, DefaultPath, UserPath())
+		}
 		return nil, fmt.Errorf("reading config: %w", err)
 	}
 	cfg, err := Parse(data)
@@ -184,8 +236,14 @@ func (c *Config) validate() error {
 	if l.MaxEvents <= 0 {
 		errs = append(errs, errors.New("limits.max_events must be > 0"))
 	}
+	if l.MaxReplicas <= 0 {
+		errs = append(errs, errors.New("limits.max_replicas must be > 0"))
+	}
 	if strings.TrimSpace(c.Audit.Path) == "" {
 		errs = append(errs, errors.New("audit.path must not be empty"))
+	}
+	if strings.TrimSpace(c.Changes.Dir) == "" {
+		errs = append(errs, errors.New("changes.dir must not be empty"))
 	}
 	return errors.Join(errs...)
 }
@@ -224,6 +282,22 @@ func (c *Config) Resolve(p string) string {
 
 // AuditPath is the absolute path of the audit log.
 func (c *Config) AuditPath() string { return c.Resolve(c.Audit.Path) }
+
+// ChangesDir is the absolute path of the change store.
+func (c *Config) ChangesDir() string { return c.Resolve(c.Changes.Dir) }
+
+// PolicyPath returns where to load policy.yaml from, and whether the file is
+// required (set explicitly) or optional (the default location). An empty path
+// means the built-in policy.
+func (c *Config) PolicyPath() (path string, required bool) {
+	if c.PolicyFile != "" {
+		return c.Resolve(c.PolicyFile), true
+	}
+	if c.Path == "" {
+		return "", false
+	}
+	return filepath.Join(filepath.Dir(c.Path), "policy.yaml"), false
+}
 
 func rootFor(configPath string) string {
 	dir := filepath.Dir(configPath)

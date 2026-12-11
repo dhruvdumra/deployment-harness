@@ -121,3 +121,89 @@ func TestNewFailsOnUnwritablePath(t *testing.T) {
 		t.Error("expected an error when the directory is a file")
 	}
 }
+
+func TestRecordsChangeFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Record(Event{Tool: "apply_change", Env: "prod", Args: map[string]any{"change_id": "chg_abcdefgh"},
+		Status: StatusOK, ChangeID: "chg_abcdefgh", Risk: "write", Decision: "needs_approval", Approver: "alice@laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	var e Entry
+	if err := json.Unmarshal([]byte(lines(t, path)[0]), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.ChangeID != "chg_abcdefgh" || e.Risk != "write" || e.Decision != "needs_approval" || e.Approver == nil || *e.Approver != "alice@laptop" {
+		t.Errorf("entry = %+v", e)
+	}
+}
+
+func TestReadFiltersNewestFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	i := 0
+	l.now = func() time.Time { i++; return base.Add(time.Duration(i) * time.Minute) }
+	record := func(tool, env, status, change string) {
+		t.Helper()
+		if err := l.Record(Event{Tool: tool, Env: env, Args: map[string]any{}, Status: status, ChangeID: change}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("k8s_get_pods", "dev", StatusOK, "")                   // 09:01
+	record("propose_k8s_scale", "prod", StatusOK, "chg_aaaaaaaa") // 09:02
+	record("propose_k8s_scale", "prod", StatusDenied, "")         // 09:03
+	record("devops-approve", "prod", StatusOK, "chg_aaaaaaaa")    // 09:04
+	record("apply_change", "prod", StatusOK, "chg_aaaaaaaa")      // 09:05
+	// Garbage and an over-long line must not break reading.
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	_, _ = f.WriteString("not json\n" + `{"ts":"x","tool":"` + strings.Repeat("a", maxLine) + "\"}\n")
+	_ = f.Close()
+	record("k8s_logs", "dev", StatusError, "") // 09:06
+
+	tools := func(es []Entry) string {
+		var names []string
+		for _, e := range es {
+			names = append(names, e.Tool)
+		}
+		return strings.Join(names, ",")
+	}
+	for _, tc := range []struct {
+		name string
+		q    Query
+		want string
+	}{
+		{"everything, newest first", Query{}, "k8s_logs,apply_change,devops-approve,propose_k8s_scale,propose_k8s_scale,k8s_get_pods"},
+		{"limit keeps the newest", Query{Limit: 2}, "k8s_logs,apply_change"},
+		{"env", Query{Env: "dev"}, "k8s_logs,k8s_get_pods"},
+		{"tool pattern", Query{Tool: "propose_*"}, "propose_k8s_scale,propose_k8s_scale"},
+		{"denials", Query{Status: StatusDenied}, "propose_k8s_scale"},
+		{"one change's history", Query{ChangeID: "chg_aaaaaaaa"}, "apply_change,devops-approve,propose_k8s_scale"},
+		{"since", Query{Since: base.Add(4 * time.Minute)}, "k8s_logs,apply_change,devops-approve"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, unreadable, err := Read(path, tc.q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tools(got) != tc.want {
+				t.Errorf("got %s, want %s", tools(got), tc.want)
+			}
+			if unreadable != 2 {
+				t.Errorf("unreadable = %d, want 2", unreadable)
+			}
+		})
+	}
+	if _, _, err := Read(path, Query{Tool: "["}); err == nil {
+		t.Error("bad pattern should fail")
+	}
+	if got, _, err := Read(filepath.Join(t.TempDir(), "none.jsonl"), Query{}); err != nil || got != nil {
+		t.Errorf("missing log: %v %v", got, err)
+	}
+}

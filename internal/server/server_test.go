@@ -45,6 +45,7 @@ limits: {max_output_chars: %d}
 		t.Fatal(err)
 	}
 	cfg.Audit.Path = filepath.Join(t.TempDir(), "audit.jsonl")
+	cfg.Changes.Dir = filepath.Join(t.TempDir(), "changes")
 	srv, err := server.New(cfg, server.Options{Runner: runner, Version: "test"})
 	if err != nil {
 		t.Fatal(err)
@@ -97,27 +98,64 @@ func text(t *testing.T, res *mcp.CallToolResult) string {
 	return b.String()
 }
 
-func TestListToolsAreReadOnlyAndAdvertiseEnvs(t *testing.T) {
+type toolSchema struct {
+	Properties map[string]struct {
+		Enum []string `json:"enum"`
+	} `json:"properties"`
+	Required []string `json:"required"`
+}
+
+func schemaOf(t *testing.T, tool *mcp.Tool) toolSchema {
+	t.Helper()
+	raw, _ := json.Marshal(tool.InputSchema)
+	var s toolSchema
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestToolCatalog(t *testing.T) {
 	cs, _ := connect(t, &fakeRunner{}, 20000)
 	res, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	read := []string{"k8s_describe", "k8s_events", "k8s_get_deployments", "k8s_get_pods", "k8s_logs", "k8s_rollout_history"}
+	propose := []string{"propose_k8s_rollback", "propose_k8s_rollout_restart", "propose_k8s_scale"}
+	meta := []string{"apply_change", "cancel_change", "get_audit_log", "get_change", "list_pending_changes"}
 	var names []string
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("%s must be annotated read-only", tool.Name)
+		s := schemaOf(t, tool)
+		a := tool.Annotations
+		if a == nil {
+			t.Errorf("%s has no annotations", tool.Name)
+			continue
 		}
-		schema, _ := json.Marshal(tool.InputSchema)
-		var s struct {
-			Properties map[string]struct {
-				Enum []string `json:"enum"`
-			} `json:"properties"`
-			Required []string `json:"required"`
+		switch {
+		case slices.Contains(read, tool.Name):
+			if !a.ReadOnlyHint {
+				t.Errorf("%s must be annotated read-only", tool.Name)
+			}
+		case slices.Contains(propose, tool.Name):
+			// Proposals record a change but touch no infrastructure.
+			if a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint {
+				t.Errorf("%s: annotations %+v", tool.Name, a)
+			}
+			if !slices.Contains(s.Required, "reason") || !slices.Contains(s.Required, "deployment") {
+				t.Errorf("%s: reason and deployment must be required, got %v", tool.Name, s.Required)
+			}
+		case tool.Name == "apply_change":
+			if a.ReadOnlyHint || a.DestructiveHint == nil || !*a.DestructiveHint {
+				t.Errorf("apply_change must be annotated destructive: %+v", a)
+			}
 		}
-		if err := json.Unmarshal(schema, &s); err != nil {
-			t.Fatal(err)
+		if slices.Contains(meta, tool.Name) {
+			if slices.Contains(s.Required, "env") {
+				t.Errorf("%s must not require an env", tool.Name)
+			}
+			continue
 		}
 		if got := strings.Join(s.Properties["env"].Enum, ","); got != "dev,prod,staging" {
 			t.Errorf("%s: env enum = %q", tool.Name, got)
@@ -127,7 +165,8 @@ func TestListToolsAreReadOnlyAndAdvertiseEnvs(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"k8s_describe", "k8s_events", "k8s_get_deployments", "k8s_get_pods", "k8s_logs"}
+	want := slices.Concat(meta, read, propose)
+	slices.Sort(want)
 	if !slices.Equal(names, want) {
 		t.Errorf("tools = %v, want %v", names, want)
 	}

@@ -19,7 +19,17 @@ to acknowledge reports within a few days.
 - Secret material reaching tool output despite redaction, or Secret values being
   read at all
 - Bypassing the audit log, or making a tool call without an audit entry
-- From Phase 2: bypassing the policy engine or the approval flow
+- Bypassing the policy engine: a call that should be denied or need approval
+  but isn't
+- Applying a change that was not approved, was approved in a different form
+  than the one applied, expired, or was applied twice
+- Making `devops-approve` show something other than what will be applied
+  (for example through terminal escape sequences in a reason or diff)
+
+Out of scope until Phase 3 (and documented in the README): an agent that
+deliberately uses its own shell to run kubectl, run devops-approve with the
+agent variables removed, or edit the change files directly. Phase 3 adds the
+Claude Code permission rules, hook and sandboxing that close those paths.
 
 ## Supported versions
 

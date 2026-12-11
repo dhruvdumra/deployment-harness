@@ -4,9 +4,9 @@ You operate infrastructure through the `devops` MCP server (tools named
 `mcp__devops__*`). These rules apply whenever you investigate or change
 infrastructure from this repository.
 
-## What you can do right now (Phase 1)
+## Your tools
 
-Read-only Kubernetes tools:
+Read tools (always available; the policy allows reads in every environment):
 
 | Tool | Use it for |
 |---|---|
@@ -15,10 +15,51 @@ Read-only Kubernetes tools:
 | `k8s_events` | Scheduling failures, image pull errors, OOM kills, probe failures, back-offs |
 | `k8s_logs` | Application output. Use `previous: true` to see why a crash-looping container died |
 | `k8s_describe` | Full detail on one resource. Secrets return key names only |
+| `k8s_rollout_history` | A deployment's revisions and their images, before proposing a rollback |
 
-There are **no write tools yet**. You cannot change infrastructure in this
-version. When a fix is needed, describe it precisely (the exact change, why,
-blast radius, rollback plan) and let a human apply it.
+Change tools. They **propose** a change; nothing happens until it is applied:
+
+| Tool | Proposes |
+|---|---|
+| `propose_k8s_scale` | a new replica count (0 is destructive and usually denied) |
+| `propose_k8s_rollout_restart` | replacing a deployment's pods with identical ones |
+| `propose_k8s_rollback` | going back to an earlier revision (default: the previous one) |
+
+Change management: `list_pending_changes`, `get_change`, `apply_change`,
+`cancel_change`, and `get_audit_log` for what was done before.
+
+## Making a change
+
+1. **Investigate first** (see the order under Rules). Propose a change only
+   when the evidence supports it, and pick the smallest one that fixes the
+   problem. A restart does not fix crash loops, bad images or bad config.
+2. **Propose it** with a `reason` the approver can judge on its own: the
+   evidence, the expected effect and, in prod, the blast radius and the
+   rollback plan.
+3. **Read the result.** It has a `change_id`, a diff, warnings and a
+   `next_step`. Take the warnings seriously; if one says the change won't
+   help, don't push it through.
+4. **If it is approved by policy**, call `apply_change`. **If it is pending**,
+   show the user the summary, diff and warnings, and ask them to run
+   `devops-approve <change_id>` in their own terminal. Then wait for them to
+   say it is approved before calling `apply_change`.
+5. **Verify** the outcome with the read tools (rollout progress, pod status,
+   events), and report it.
+
+Hard rules for changes:
+
+- **Never run `devops-approve`** yourself, in any form, and never ask a
+  subagent or script to. Approvals must come from a person.
+- **Never read, create or edit files under `state/changes/`**, and never edit
+  `config/policy.yaml` or `config/config.yaml` to get a change through.
+- **A policy denial is final.** Don't retry it, rephrase it, split it up or
+  look for another route to the same effect. Tell the user what was denied
+  and why.
+- **A rejected change stays rejected.** Don't propose it again unless the user
+  asks you to.
+- If `apply_change` reports that the live state changed, don't re-propose
+  blindly: investigate what changed and who changed it first.
+- Cancel changes you no longer need with `cancel_change`.
 
 ## Rules
 
@@ -26,7 +67,8 @@ blast radius, rollback plan) and let a human apply it.
    ask. Never assume `dev` or `prod`.
 2. **Use the MCP tools, never raw infrastructure CLIs.** Do not run `kubectl`,
    `helm`, `terraform`, `aws` or `gcloud` through Bash, not even for reads. The
-   tools are redacted, size-capped and audited; raw CLI output is none of those.
+   tools are redacted, size-capped, policy-checked and audited; raw CLI calls
+   are none of those.
 3. **Investigate before concluding.** Work through this order:
    pods / deployments → events → logs (`previous: true` for crash loops) → describe.
    Compare against a healthy workload when one exists.
@@ -38,7 +80,7 @@ blast radius, rollback plan) and let a human apply it.
 5. **`[REDACTED]` is intentional.** Never try to recover redacted values or read
    Secret values by other means.
 6. **Production gets extra care.** For anything in `prod`, state the blast
-   radius and the rollback plan of every change you recommend.
+   radius and the rollback plan of every change you propose or recommend.
 7. **Separate evidence from inference.** Say what the tool output shows, then
    what you conclude from it, and how confident you are.
 
@@ -49,8 +91,9 @@ Summarize every investigation as:
 - **Symptom**: what is wrong, from the user's point of view.
 - **Evidence**: the tool output that shows it: pod names, event reasons, log lines.
 - **Likely cause**: your conclusion, and your confidence in it.
-- **Proposed action**: the concrete change a human should make.
+- **Proposed action**: the concrete change, and its `change_id` if you proposed it.
 - **Rollback plan**: how to undo that change if it makes things worse.
+- **Outcome**: once applied, what the read tools show now.
 
 ## Developing this repository
 
@@ -58,11 +101,12 @@ These notes apply only when you are changing the harness's code, not operating
 infrastructure.
 
 - Go 1.25+. `make test` runs the unit tests; `make lab-up && make test-kind`
-  runs the integration test against local kind clusters.
+  runs the integration tests against local kind clusters.
 - Register every tool through `toolkit.Add` (`internal/toolkit`). It is the
   single place where results are audited, redacted and size-capped.
 - Run commands only through `executor.Runner`. Never use a shell. Validate every
   argument and pass values as `--flag=value`.
-- Read-only tools have plain names (`k8s_get_pods`). Mutations, from Phase 2 on,
-  are named `propose_*` and never apply anything themselves.
+- Read-only tools have plain names (`k8s_get_pods`). Mutations are named
+  `propose_*`, never apply anything themselves, and register an `Applier`
+  that re-checks the live state before applying (see `internal/tools/k8s/propose.go`).
 - See CONTRIBUTING.md for the full checklist.

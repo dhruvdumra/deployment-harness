@@ -7,6 +7,9 @@ coverage.out
 # Audit logs are local records of what the agent did; never commit them.
 /audit/*.jsonl
 
+# Proposed changes and their approvals (changes.dir in config.yaml).
+/state/
+
 # Never commit credentials
 *.kubeconfig
 kubeconfig*

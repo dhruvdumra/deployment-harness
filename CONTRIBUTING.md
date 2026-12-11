@@ -26,9 +26,9 @@ make lint
 ```
 
 `make test` runs the unit tests. `make lab-up` creates the local kind clusters,
-`make test-kind` runs the integration test against them, and `make lint` runs
+`make test-kind` runs the integration tests against them, and `make lint` runs
 gofmt and go vet. Run `make lint test` before opening a pull request; CI runs
-the same checks plus the kind integration test.
+the same checks plus the kind integration tests.
 
 ## Rules for tools
 
@@ -48,12 +48,26 @@ the same checks plus the kind integration test.
 5. **Keep secrets out of results.** If a tool could see secret material, make
    sure it never asks for it (as the Secret go-template in `k8s_describe` does)
    rather than relying on redaction alone.
-6. **Name tools by risk.** Read-only tools have plain names
-   (`k8s_get_pods`) and `toolkit.ReadOnly` annotations. Mutations, from Phase 2
-   on, are named `propose_*`, only create a pending change, and go through the
-   policy engine.
-7. **Return structured output** with a `truncated` field, and keep summaries
-   compact: the model pays for every token.
+6. **Name tools by risk, and declare it.** Read-only tools have plain names
+   (`k8s_get_pods`), `toolkit.ReadOnly` annotations and `policy.RiskRead`.
+   Mutations are named `propose_*` and registered with `policy.RiskWrite` (or
+   `RiskDestructive`); raise the risk per call when the input makes it worse,
+   as `propose_k8s_scale` does for `replicas: 0`. Add new tools to the
+   `risk_levels` in `config/policy.yaml`.
+7. **Never mutate in a `propose_*` tool.** A proposal reads the live state,
+   runs a server-side dry run of the exact change, and records it through
+   `changes.Service.Propose` with a summary, a diff, warnings, an undo hint and
+   the preconditions it depends on. Register an `Applier` for its action:
+   `Verify` re-reads the live state and returns `changes.Drift(...)` if anything
+   the change depends on has moved; `Apply` makes the change, with an API-level
+   precondition where the CLI has one (like `--current-replicas`).
+8. **Use the write context for everything a change does** (its reads, dry
+   run, verify and apply), so read tools can run with read-only credentials.
+   Update `deploy/rbac/deployer.yaml` when a change needs a new permission,
+   and keep it minimal: the kind test fails if a needed rule is missing.
+9. **Return structured output** with a `truncated` field, and keep summaries
+   compact: the model pays for every token. For changes, write the warning a
+   careful reviewer would want (autoscalers, downtime, changes that can't help).
 
 ## Tests
 
@@ -67,11 +81,16 @@ the same checks plus the kind integration test.
   reports them as leaked secrets on public repositories. Use the provider's
   documented example values and assemble them from pieces
   (`"AKIA" + "IOSFODNN7EXAMPLE"`) so no scanner sees a contiguous token.
+- Test a change tool's whole life: the dry-run argv, the recorded diff, the
+  policy decision, the apply argv, and each drift case Verify must catch.
+  The fake runner should fail the way real kubectl does: unit tests once
+  passed a `--dry-run` flag that `kubectl rollout restart` doesn't have.
 - If behavior depends on a real cluster, extend `internal/tools/k8s/kind_test.go`
-  or add a fixture under `tests/fixtures/` with an "expected diagnosis" comment.
+  (read tools) or `internal/server/kind_test.go` (the change workflow), or add
+  a fixture under `tests/fixtures/` with an "expected diagnosis" comment.
 
 ## Pull requests
 
 Keep pull requests focused, and explain the safety impact of the change in the
-description. Changes to `redact`, `executor`, `toolkit` or `audit` get extra
-scrutiny.
+description. Changes to `redact`, `executor`, `toolkit`, `audit`, `policy`,
+`changes` or `approve` get extra scrutiny.

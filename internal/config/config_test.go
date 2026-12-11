@@ -13,7 +13,8 @@ func TestLoadsRepoConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(cfg.EnvNames(), ","); got != "dev,prod,staging" {
+	// Exactly the lab's clusters, so `make check` passes after `make lab-up`.
+	if got := strings.Join(cfg.EnvNames(), ","); got != "dev,prod" {
 		t.Errorf("envs = %s", got)
 	}
 	if cfg.Environments["dev"].K8sContext != "kind-dev" || cfg.Environments["prod"].Autonomy != AutonomyLow {
@@ -26,8 +27,14 @@ func TestLoadsRepoConfig(t *testing.T) {
 	if cfg.AuditPath() != filepath.Join(root, "audit", "audit.jsonl") {
 		t.Errorf("audit path = %s", cfg.AuditPath())
 	}
-	if !cfg.Modules.K8s || cfg.Limits.CommandTimeout() != 120*time.Second {
+	if !cfg.Modules.K8s || cfg.Limits.CommandTimeout() != 120*time.Second || cfg.Limits.MaxReplicas != 50 {
 		t.Errorf("modules=%+v limits=%+v", cfg.Modules, cfg.Limits)
+	}
+	if cfg.ChangesDir() != filepath.Join(root, "state", "changes") {
+		t.Errorf("changes dir = %s", cfg.ChangesDir())
+	}
+	if p, required := cfg.PolicyPath(); p != filepath.Join(root, "config", "policy.yaml") || required {
+		t.Errorf("policy path = %s (required %v)", p, required)
 	}
 }
 
@@ -39,9 +46,88 @@ func TestDefaults(t *testing.T) {
 	if cfg.Environments["dev"].Autonomy != AutonomyLow {
 		t.Errorf("autonomy should default to the safest level, got %q", cfg.Environments["dev"].Autonomy)
 	}
-	want := Limits{MaxOutputChars: 20000, CommandTimeoutSec: 120, MaxLogLines: 500, MaxEvents: 50}
-	if cfg.Limits != want || !cfg.Modules.K8s || cfg.Audit.Path != "audit/audit.jsonl" {
-		t.Errorf("defaults: %+v %+v %+v", cfg.Limits, cfg.Modules, cfg.Audit)
+	want := Limits{MaxOutputChars: 20000, CommandTimeoutSec: 120, MaxLogLines: 500, MaxEvents: 50, MaxReplicas: 50}
+	if cfg.Limits != want || !cfg.Modules.K8s || cfg.Audit.Path != "audit/audit.jsonl" || cfg.Changes.Dir != "state/changes" {
+		t.Errorf("defaults: %+v %+v %+v %+v", cfg.Limits, cfg.Modules, cfg.Audit, cfg.Changes)
+	}
+	if path, required := cfg.PolicyPath(); path != "" || required {
+		t.Errorf("a parsed config has no file, so the built-in policy applies; got %q %v", path, required)
+	}
+}
+
+func TestWriteContextDefaultsToReadContext(t *testing.T) {
+	cfg, err := Parse([]byte(`
+environments:
+  dev:  {k8s_context: kind-dev}
+  prod: {k8s_context: prod-readonly, k8s_write_context: prod-deployer}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Environments["dev"].WriteContext(); got != "kind-dev" {
+		t.Errorf("dev write context = %q", got)
+	}
+	if got := cfg.Environments["prod"].WriteContext(); got != "prod-deployer" {
+		t.Errorf("prod write context = %q", got)
+	}
+}
+
+func TestPolicyAndChangesPaths(t *testing.T) {
+	dir := t.TempDir()
+	cfgDir := filepath.Join(dir, "config")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(cfgDir, "config.yaml")
+	write := func(body string) *Config {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	cfg := write("environments: {dev: {}}\n")
+	if p, required := cfg.PolicyPath(); p != filepath.Join(cfgDir, "policy.yaml") || required {
+		t.Errorf("default policy path = %q required=%v", p, required)
+	}
+	if got := cfg.ChangesDir(); got != filepath.Join(dir, "state", "changes") {
+		t.Errorf("changes dir = %s", got)
+	}
+	cfg = write("environments: {dev: {}}\npolicy_file: policies/strict.yaml\nchanges: {dir: /var/lib/devops/changes}\n")
+	if p, required := cfg.PolicyPath(); p != filepath.Join(dir, "policies", "strict.yaml") || !required {
+		t.Errorf("explicit policy path = %q required=%v", p, required)
+	}
+	if got := cfg.ChangesDir(); got != "/var/lib/devops/changes" {
+		t.Errorf("changes dir = %s", got)
+	}
+}
+
+func TestLoadFallsBackToUserConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("HOME", home)
+	t.Setenv(EnvVar, "")
+	t.Chdir(t.TempDir()) // no config/config.yaml here
+	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "pass -config") {
+		t.Fatalf("missing config should explain where it looked: %v", err)
+	}
+	user := UserPath()
+	if err := os.MkdirAll(filepath.Dir(user), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, []byte("environments: {dev: {}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Path != user || cfg.Root != filepath.Dir(user) {
+		t.Errorf("path=%s root=%s", cfg.Path, cfg.Root)
 	}
 }
 
@@ -56,6 +142,8 @@ func TestRejectsInvalidConfig(t *testing.T) {
 		"zero limit":         {"environments: {dev: {}}\nlimits: {max_output_chars: 0}\n", "max_output_chars"},
 		"negative timeout":   {"environments: {dev: {}}\nlimits: {command_timeout_sec: -1}\n", "command_timeout_sec"},
 		"empty audit path":   {"environments: {dev: {}}\naudit: {path: ''}\n", "audit.path"},
+		"empty changes dir":  {"environments: {dev: {}}\nchanges: {dir: ''}\n", "changes.dir"},
+		"zero max replicas":  {"environments: {dev: {}}\nlimits: {max_replicas: 0}\n", "max_replicas"},
 		"malformed yaml":     {"environments: [\n", "invalid YAML"},
 		"wrong type":         {"environments: {dev: {terraform_dirs: 5}}\n", "invalid YAML"},
 	}

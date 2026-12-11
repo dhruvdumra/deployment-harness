@@ -37,7 +37,11 @@ jobs:
       - uses: helm/kind-action@v1
         with:
           cluster_name: dev # context kind-dev, as in config/config.yaml
+      - name: create the prod cluster
+        run: kind create cluster --name prod --wait 180s # context kind-prod
       - name: deploy demo workloads
-        run: kubectl --context kind-dev apply -f tests/fixtures/
+        run: |
+          kubectl --context kind-dev apply -f tests/fixtures/
+          kubectl --context kind-prod apply -f tests/fixtures/healthy.yaml
       - name: integration tests
         run: make test-kind
