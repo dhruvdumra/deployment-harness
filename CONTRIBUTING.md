@@ -112,9 +112,26 @@ and `make test-kind` in your own terminal.
 - If behavior depends on a real cluster, extend `internal/tools/k8s/kind_test.go`
   (read tools) or `internal/server/kind_test.go` (the change workflow), or add
   a fixture under `tests/fixtures/` with an "expected diagnosis" comment.
+- The guard (`internal/guard`): add a case for every evasion you find, and
+  for every everyday command it must keep allowing (false positives make
+  people turn hooks off). Test evasions as unit cases, never by trying them
+  against a live agent session. `FuzzShell` looks for inputs that crash the
+  analyzer: `go test -fuzz FuzzShell ./internal/guard`.
+- `devops-mcp init` (`cmd/devops-mcp/init_test.go`) runs against a fake
+  machine (`initEnv`) and a temp project: no kubectl, no real home directory.
+- The unit tests run on Linux, macOS and Windows in CI. Use `filepath`, not
+  hard-coded `/`, wherever a path reaches the file system.
+
+## Releases
+
+Push a tag such as `v0.3.0` and `.github/workflows/release.yml` builds
+devops-mcp and devops-approve for Linux, macOS and Windows on amd64 and
+arm64, with `-trimpath` and the version in `main.version`, and attaches the
+archives and `SHA256SUMS` to a GitHub release. Tags with a `-` (`v0.3.0-rc1`)
+become pre-releases.
 
 ## Pull requests
 
 Keep pull requests focused, and explain the safety impact of the change in the
 description. Changes to `redact`, `executor`, `toolkit`, `audit`, `policy`,
-`changes` or `approve` get extra scrutiny.
+`changes`, `approve`, `guard` or `scaffold` get extra scrutiny.
