@@ -116,6 +116,17 @@ type Changes struct {
 	Dir string `yaml:"dir"`
 }
 
+// Guard configures `devops-mcp guard`, the hook that keeps the agent's own
+// shell away from infrastructure CLIs.
+type Guard struct {
+	// Block adds CLIs to the built-in list (kubectl, helm, terraform, aws, ...).
+	Block []string `yaml:"block"`
+	// Allow lets the agent run more commands in its shell, as argument
+	// patterns: "aws s3 ls *" allows `aws s3 ls` with any arguments. Their
+	// output is neither redacted nor audited, so allow only what is harmless.
+	Allow []string `yaml:"allow"`
+}
+
 // Config is the whole config file.
 type Config struct {
 	Environments map[string]Environment `yaml:"environments"`
@@ -123,6 +134,7 @@ type Config struct {
 	Limits       Limits                 `yaml:"limits"`
 	Audit        Audit                  `yaml:"audit"`
 	Changes      Changes                `yaml:"changes"`
+	Guard        Guard                  `yaml:"guard"`
 	// PolicyFile is policy.yaml. When empty, policy.yaml next to this file is
 	// used if it exists, and the built-in policy otherwise.
 	PolicyFile string `yaml:"policy_file"`
@@ -150,7 +162,10 @@ func defaults() Config {
 	}
 }
 
-var envNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+var (
+	envNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+	cliNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+)
 
 // Load reads the config from path, or $DEVOPS_CONFIG, or config/config.yaml
 // in the working directory, or UserPath.
@@ -160,7 +175,9 @@ func Load(path string) (*Config, error) {
 	}
 	if path == "" {
 		path = DefaultPath
-		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		if !isDevopsConfig(path) {
+			// No config/config.yaml here, or it belongs to something else
+			// (an application's own config): use the user's config.
 			if user := UserPath(); user != "" {
 				if _, err := os.Stat(user); err == nil {
 					path = user
@@ -186,6 +203,22 @@ func Load(path string) (*Config, error) {
 	cfg.Path = abs
 	cfg.Root = rootFor(abs)
 	return cfg, nil
+}
+
+// isDevopsConfig reports whether path exists and looks like a devops config
+// (it has an environments key), so ./config/config.yaml in an application
+// repository isn't mistaken for one.
+func isDevopsConfig(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var top map[string]any
+	if yaml.Unmarshal(data, &top) != nil {
+		return true // ours or not, report its errors rather than skip it
+	}
+	_, ok := top["environments"]
+	return ok
 }
 
 // Parse decodes and validates YAML config. Unknown keys are rejected so a typo
@@ -244,6 +277,22 @@ func (c *Config) validate() error {
 	}
 	if strings.TrimSpace(c.Changes.Dir) == "" {
 		errs = append(errs, errors.New("changes.dir must not be empty"))
+	}
+	for _, name := range c.Guard.Block {
+		if !cliNameRE.MatchString(name) {
+			errs = append(errs, fmt.Errorf("guard.block: %q is not a command name", name))
+		}
+	}
+	for _, p := range c.Guard.Allow {
+		words := strings.Fields(p)
+		switch {
+		case len(words) == 0:
+			errs = append(errs, errors.New("guard.allow: empty pattern"))
+		case words[0] == "devops-approve":
+			errs = append(errs, fmt.Errorf("guard.allow: %q: devops-approve can't be allowed; approvals must come from a person", p))
+		case !cliNameRE.MatchString(words[0]):
+			errs = append(errs, fmt.Errorf("guard.allow: %q must start with a command name", p))
+		}
 	}
 	return errors.Join(errs...)
 }

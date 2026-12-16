@@ -200,3 +200,52 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Error("expected an error for a missing file")
 	}
 }
+
+func TestDefaultPathSkipsSomeoneElsesConfig(t *testing.T) {
+	project, xdg := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv(EnvVar, "")
+	t.Chdir(project)
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An application's own config/config.yaml...
+	write(filepath.Join(project, "config/config.yaml"), "database:\n  host: localhost\n")
+	// ...and the user's devops config.
+	user := filepath.Join(xdg, "devops-mcp/config.yaml")
+	write(user, "environments:\n  dev: {k8s_context: kind-dev}\n")
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Path != user {
+		t.Errorf("loaded %s, want the user config %s", cfg.Path, user)
+	}
+	// A devops config in the project still wins.
+	write(filepath.Join(project, "config/config.yaml"), "environments:\n  prod: {k8s_context: p}\n")
+	if cfg, err = Load(""); err != nil || cfg.Path == user {
+		t.Errorf("project config not preferred: %v %v", cfg, err)
+	}
+}
+
+func TestGuardConfigValidation(t *testing.T) {
+	for _, bad := range []string{
+		`guard: {allow: ["devops-approve *"]}`,
+		`guard: {allow: [""]}`,
+		`guard: {block: ["rm -rf"]}`,
+		`guard: {allow: ["$(x) y"]}`,
+	} {
+		if _, err := Parse([]byte("environments: {dev: {k8s_context: x}}\n" + bad)); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+	if _, err := Parse([]byte("environments: {dev: {k8s_context: x}}\nguard: {allow: [\"aws s3 ls *\"], block: [mycorp-deploy]}")); err != nil {
+		t.Error(err)
+	}
+}
