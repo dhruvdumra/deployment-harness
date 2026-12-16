@@ -15,9 +15,11 @@ import (
 var update = flag.Bool("update", false, "rewrite this repository's .claude/ files from the scaffold")
 
 // The repository's own Claude Code setup is what `devops-mcp init` would
-// write for it, except that the hook runs the guard from source (go run), so
-// contributors always run the guard they are editing, and the sandbox lets
-// the Go toolchain fetch modules.
+// write for it, except that the hook runs the guard built from this working
+// tree (scripts/devops-mcp-dev.sh), so contributors always run the guard they
+// are editing, and the sandbox lets the Go toolchain fetch modules. The
+// script falls back to the last build that worked, so a compile error can't
+// block every tool call. It runs in bash: Git Bash on Windows.
 func repoFiles(t *testing.T) map[string][]byte {
 	t.Helper()
 	root, err := filepath.Abs("../..")
@@ -41,11 +43,9 @@ func repoFiles(t *testing.T) map[string][]byte {
 		tools = append(tools, scaffold.Tool{Name: name, Risk: srv.Risk(name)})
 	}
 	o := scaffold.Options{
-		ProjectDir:  root,
-		Tools:       tools,
-		HookCommand: "go",
-		HookArgs: []string{"run", "-C", "${CLAUDE_PROJECT_DIR}", "./cmd/devops-mcp", "guard",
-			"-config", "${CLAUDE_PROJECT_DIR}/config/config.yaml"},
+		ProjectDir:     root,
+		Tools:          tools,
+		HookShell:      `bash "$CLAUDE_PROJECT_DIR/scripts/devops-mcp-dev.sh" guard -config "$CLAUDE_PROJECT_DIR/config/config.yaml"`,
 		HookTimeout:    120, // the first run compiles
 		ChangesDir:     changesDir,
 		AuditPath:      auditPath,

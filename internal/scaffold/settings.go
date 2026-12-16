@@ -39,6 +39,10 @@ type Options struct {
 	// The guard hook: the devops-mcp executable and its arguments.
 	HookCommand string
 	HookArgs    []string
+	// HookShell, when set, replaces HookCommand and HookArgs with a command
+	// line run by bash (Git Bash on Windows), for hooks that go through a
+	// script.
+	HookShell   string
 	HookTimeout int // seconds
 	// Absolute paths the agent must not write.
 	ChangesDir, AuditPath string
@@ -146,12 +150,17 @@ func IsGuardHook(h *Object) bool {
 func (o Options) hookEntry() *Object {
 	h := NewObject()
 	h.Set("type", "command")
-	h.Set("command", o.HookCommand)
-	args := make([]any, len(o.HookArgs))
-	for i, a := range o.HookArgs {
-		args[i] = a
+	if o.HookShell != "" {
+		h.Set("command", o.HookShell)
+		h.Set("shell", "bash")
+	} else {
+		h.Set("command", o.HookCommand)
+		args := make([]any, len(o.HookArgs))
+		for i, a := range o.HookArgs {
+			args[i] = a
+		}
+		h.Set("args", args)
 	}
-	h.Set("args", args)
 	h.Set("timeout", o.HookTimeout)
 	// A guard that can't run must not let the call through.
 	h.Set("onFailure", "block")

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "mcp__devops__k8s_get_pods",
+      "mcp__devops__k8s_get_deployments",
+      "mcp__devops__k8s_describe",
+      "mcp__devops__k8s_logs",
+      "mcp__devops__k8s_events",
+      "mcp__devops__k8s_rollout_history",
+      "mcp__devops__propose_k8s_scale",
+      "mcp__devops__propose_k8s_rollout_restart",
+      "mcp__devops__propose_k8s_rollback",
+      "mcp__devops__list_pending_changes",
+      "mcp__devops__get_change",
+      "mcp__devops__cancel_change",
+      "mcp__devops__get_audit_log"
+    ],
+    "ask": [
+      "mcp__devops__apply_change"
+    ],
+    "deny": [
+      "Bash(devops-approve *)",
+      "Bash(kubectl delete *)",
+      "Bash(kubectl apply *)",
+      "Bash(kubectl edit *)",
+      "Bash(kubectl patch *)",
+      "Bash(kubectl replace *)",
+      "Bash(kubectl scale *)",
+      "Bash(kubectl rollout *)",
+      "Bash(kubectl drain *)",
+      "Bash(kubectl exec *)",
+      "Bash(helm install *)",
+      "Bash(helm upgrade *)",
+      "Bash(helm uninstall *)",
+      "Bash(helm rollback *)",
+      "Bash(terraform apply *)",
+      "Bash(terraform destroy *)",
+      "Bash(tofu apply *)",
+      "Bash(tofu destroy *)",
+      "Edit(/state/changes/**)",
+      "Edit(/audit/audit.jsonl)",
+      "Read(~/.kube/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.azure/**)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Monitor|PowerShell|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/scripts/devops-mcp-dev.sh\" guard -config \"$CLAUDE_PROJECT_DIR/config/config.yaml\"",
+            "shell": "bash",
+            "timeout": 120,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "credentials": {
+      "files": [
+        {
+          "path": "~/.kube",
+          "mode": "deny"
+        }
+      ]
+    },
+    "network": {
+      "allowedDomains": [
+        "proxy.golang.org",
+        "sum.golang.org",
+        "storage.googleapis.com",
+        "github.com",
+        "*.githubusercontent.com"
+      ]
+    }
+  }
+}
