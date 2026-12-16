@@ -216,6 +216,9 @@ func (e *e2e) approve(bin string, extraEnv []string, answer string, args ...stri
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	// The pseudo-terminal turns colour on, which splits "Approved <id>" with
+	// escape codes; the tests match plain text.
+	cmd.Env = append(cmd.Env, "NO_COLOR=1")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	cmd.Stdin = strings.NewReader(answer)
 	out, err := cmd.CombinedOutput()

@@ -8,9 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // ErrNotFound is returned for an unknown change ID.
@@ -79,7 +82,11 @@ func (s *Store) Get(id string) (*Change, error) {
 	if !ValidID(id) {
 		return nil, fmt.Errorf("%w: %q is not a change id (they look like chg_k7d2mq4x)", ErrNotFound, id)
 	}
-	data, err := os.ReadFile(s.path(id))
+	var data []byte
+	err := retryBusy(func() (err error) {
+		data, err = os.ReadFile(s.path(id))
+		return err
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
@@ -173,9 +180,33 @@ func writeAtomic(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := retryBusy(func() error { return os.Rename(tmp, path) }); err != nil {
 		return err
 	}
 	syncDir(dir)
 	return nil
+}
+
+// retryBusy runs op again, for up to about a second, while Windows reports
+// the file busy: there a record can't be opened while another process
+// replaces it, nor replaced while another process has it open, and the MCP
+// server and devops-approve do both at the same time. Elsewhere it runs op
+// once.
+func retryBusy(op func() error) error {
+	err := op()
+	for i := 0; i < 50 && err != nil && fileBusy(err); i++ {
+		time.Sleep(20 * time.Millisecond)
+		err = op()
+	}
+	return err
+}
+
+func fileBusy(err error) bool {
+	const (
+		errorAccessDenied     = syscall.Errno(5)
+		errorSharingViolation = syscall.Errno(32)
+		errorLockViolation    = syscall.Errno(33)
+	)
+	return runtime.GOOS == "windows" &&
+		(errors.Is(err, errorAccessDenied) || errors.Is(err, errorSharingViolation) || errors.Is(err, errorLockViolation))
 }

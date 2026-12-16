@@ -198,14 +198,16 @@ func (a *analyzer) literal(w *syntax.Word) (val string, static, glob bool) {
 	for i, p := range w.Parts {
 		switch p := p.(type) {
 		case *syntax.Lit:
-			v := p.Value
+			v, home := p.Value, ""
 			if i == 0 && a.g.home != "" && (v == "~" || strings.HasPrefix(v, "~/")) {
-				v = a.g.home + v[1:]
+				// Expand after unescaping: a Windows home (C:\Users\me)
+				// has backslashes of its own.
+				v, home = v[1:], a.g.home
 			}
 			if strings.ContainsAny(v, "*?[") {
 				glob = true
 			}
-			b.WriteString(unescape(v, ""))
+			b.WriteString(home + unescape(v, ""))
 		case *syntax.SglQuoted:
 			if p.Dollar {
 				v, err := expand.Literal(nil, &syntax.Word{Parts: []syntax.WordPart{p}})
@@ -955,7 +957,8 @@ func (g *Guard) namedIn(text, cwd string) []string {
 				}
 			}
 			for _, f := range forms {
-				if strings.Contains(text, f) {
+				// Shell text spells paths with /, Windows paths use \.
+				if strings.Contains(text, f) || strings.Contains(text, filepath.ToSlash(f)) {
 					out = append(out, p)
 					break
 				}
