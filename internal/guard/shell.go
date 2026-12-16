@@ -420,9 +420,9 @@ func (g *Guard) resolveCLI(name, cwd string) *cli {
 	if !strings.Contains(name, "/") {
 		return nil
 	}
-	p := name
+	p := nativePath(name)
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(cwd, p)
+		p = filepath.Join(nativePath(cwd), p)
 	}
 	if r, err := filepath.EvalSymlinks(p); err == nil {
 		return g.clis.lookup(r)
@@ -811,6 +811,7 @@ func (s *scope) gitClean(argv []word) {
 }
 
 func (s *scope) abs(p string) string {
+	p = nativePath(p)
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
 	}

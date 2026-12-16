@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -134,7 +135,7 @@ func TestInitFreshProject(t *testing.T) {
 	}
 
 	mcp := readFile(t, filepath.Join(project, ".mcp.json"))
-	if !strings.Contains(mcp, `"command": "/opt/bin/devops-mcp"`) || !strings.Contains(mcp, env.userConfig) {
+	if !strings.Contains(mcp, `"command": "/opt/bin/devops-mcp"`) || !strings.Contains(mcp, jsonText(env.userConfig)) {
 		t.Errorf(".mcp.json:\n%s", mcp)
 	}
 	settings := readFile(t, filepath.Join(project, ".claude", "settings.json"))
@@ -285,7 +286,7 @@ func TestInitIgnoresAnApplicationsConfig(t *testing.T) {
 	if _, err := config.Load(env.userConfig); err != nil {
 		t.Errorf("no user config: %v", err)
 	}
-	if mcp := readFile(t, filepath.Join(project, ".mcp.json")); !strings.Contains(mcp, env.userConfig) {
+	if mcp := readFile(t, filepath.Join(project, ".mcp.json")); !strings.Contains(mcp, jsonText(env.userConfig)) {
 		t.Errorf(".mcp.json should use the user config:\n%s", mcp)
 	}
 }
@@ -356,4 +357,20 @@ func TestNewConfigDeduplicatesNames(t *testing.T) {
 	if cfg.Environments["minikube"].Autonomy != config.AutonomyHigh || cfg.Environments["prod-2"].Autonomy != config.AutonomyLow {
 		t.Errorf("autonomy: %+v", cfg.Environments)
 	}
+}
+
+func TestInitNotesTheSandboxOnWindows(t *testing.T) {
+	env := testEnv(t, "kind-dev")
+	env.goos = "windows"
+	out := runInitTest(t, initOptions{dir: newProject(t), sandbox: true, dryRun: true}, env)
+	if !strings.Contains(out, "doesn't run on native Windows") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// jsonText is s as it appears inside a JSON string (Windows paths have
+// their backslashes doubled).
+func jsonText(s string) string {
+	b, _ := json.Marshal(s)
+	return strings.Trim(string(b), `"`)
 }

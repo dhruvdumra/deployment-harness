@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -23,13 +24,23 @@ const EnvVar = "DEVOPS_CONFIG"
 // DefaultPath is tried when neither a flag nor $DEVOPS_CONFIG is given.
 const DefaultPath = "config/config.yaml"
 
-// UserPath is tried last: $XDG_CONFIG_HOME/devops-mcp/config.yaml, usually
-// ~/.config/devops-mcp/config.yaml. It lets devops-approve find the config
-// from any directory.
+// UserPath is tried last: $XDG_CONFIG_HOME/devops-mcp/config.yaml, or else
+// ~/.config/devops-mcp/config.yaml (macOS included, as most CLIs do), or
+// %AppData%\devops-mcp\config.yaml on Windows. It lets devops-approve find
+// the config from any directory.
 func UserPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return ""
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" || !filepath.IsAbs(dir) {
+		var err error
+		if runtime.GOOS == "windows" {
+			dir, err = os.UserConfigDir()
+		} else {
+			dir, err = os.UserHomeDir()
+			dir = filepath.Join(dir, ".config")
+		}
+		if err != nil {
+			return ""
+		}
 	}
 	return filepath.Join(dir, "devops-mcp", "config.yaml")
 }
@@ -318,8 +329,11 @@ func (c *Config) EnvNames() []string {
 
 // Resolve makes p absolute relative to Root.
 func (c *Config) Resolve(p string) string {
-	if p == "" || filepath.IsAbs(p) {
+	if p == "" {
 		return p
+	}
+	if filepath.IsAbs(p) {
+		return filepath.Clean(p)
 	}
 	if strings.HasPrefix(p, "~/") {
 		if home, err := os.UserHomeDir(); err == nil {

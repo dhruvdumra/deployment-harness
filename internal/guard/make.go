@@ -81,6 +81,7 @@ func (s *scope) makeTarget(mf *makefile, target, dir string, depth int) {
 }
 
 func (s *scope) absFrom(dir, p string) string {
+	p = nativePath(p)
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
 	}

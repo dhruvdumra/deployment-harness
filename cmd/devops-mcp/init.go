@@ -57,6 +57,11 @@ func realInitEnv() initEnv {
 	state := os.Getenv("XDG_STATE_HOME")
 	if state == "" {
 		state = "~/.local/state"
+		if runtime.GOOS == "windows" {
+			if dir, err := os.UserCacheDir(); err == nil { // %LocalAppData%
+				state = dir
+			}
+		}
 	}
 	return initEnv{
 		executable: selfPath(),
@@ -265,6 +270,10 @@ func initProject(o initOptions, env initEnv, out io.Writer) error {
 		writes = append(writes, *w)
 	}
 
+	if o.sandbox && env.goos == "windows" {
+		notes = append(notes, "Claude Code's sandbox doesn't run on native Windows (it does in WSL 2): there, the guard hook "+
+			"and the permission rules are what keep the agent's shell away from your clusters")
+	}
 	if o.sandbox && env.goos == "linux" {
 		for _, bin := range []string{"bwrap", "socat"} {
 			if _, err := env.lookPath(bin); err != nil {
@@ -469,9 +478,24 @@ modules:
 
 # Kept outside your projects, so the agent's sandboxed shell can't write them.
 audit:
-  path: %s/audit.jsonl
+  path: %s
 changes:
-  dir: %s/changes
-`, stateDir, stateDir)
+  dir: %s
+`, yamlString(stateFile(stateDir, "audit.jsonl")), yamlString(stateFile(stateDir, "changes")))
 	return []byte(b.String()), notes
+}
+
+// stateFile joins a name onto the state directory, keeping a leading ~/
+// for the config to expand.
+func stateFile(dir, name string) string {
+	if strings.HasPrefix(dir, "~/") {
+		return dir + "/" + name
+	}
+	return filepath.Join(dir, name)
+}
+
+// yamlString quotes s for YAML when it needs it (Windows paths do).
+func yamlString(s string) string {
+	q, _ := yaml.Marshal(s)
+	return strings.TrimSuffix(string(q), "\n")
 }

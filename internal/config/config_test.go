@@ -97,11 +97,12 @@ func TestPolicyAndChangesPaths(t *testing.T) {
 	if got := cfg.ChangesDir(); got != filepath.Join(dir, "state", "changes") {
 		t.Errorf("changes dir = %s", got)
 	}
-	cfg = write("environments: {dev: {}}\npolicy_file: policies/strict.yaml\nchanges: {dir: /var/lib/devops/changes}\n")
+	abs := filepath.Join(t.TempDir(), "changes") // absolute on every OS
+	cfg = write("environments: {dev: {}}\npolicy_file: policies/strict.yaml\nchanges: {dir: '" + abs + "'}\n")
 	if p, required := cfg.PolicyPath(); p != filepath.Join(dir, "policies", "strict.yaml") || !required {
 		t.Errorf("explicit policy path = %q required=%v", p, required)
 	}
-	if got := cfg.ChangesDir(); got != "/var/lib/devops/changes" {
+	if got := cfg.ChangesDir(); got != abs {
 		t.Errorf("changes dir = %s", got)
 	}
 }
@@ -190,8 +191,8 @@ func TestLoadFromEnvVarAndRootResolution(t *testing.T) {
 	if got := cfg.Resolve(cfg.Environments["dev"].Kubeconfig); got != filepath.Join(dir, "kube", "dev.yaml") {
 		t.Errorf("kubeconfig = %s", got)
 	}
-	if got := cfg.Resolve("/abs/path"); got != "/abs/path" {
-		t.Errorf("absolute paths must be kept: %s", got)
+	if abs := filepath.Join(t.TempDir(), "abs"); cfg.Resolve(abs) != abs {
+		t.Errorf("absolute paths must be kept: %s", cfg.Resolve(abs))
 	}
 }
 

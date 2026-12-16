@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -222,7 +223,8 @@ const (
 // when it differs, the form with symlinks resolved, so a protected path
 // can't be reached through a link.
 func (g *Guard) canonical(p, cwd string) []string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	p, cwd = nativePath(p), nativePath(cwd)
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~`+string(filepath.Separator)) {
 		if g.home == "" {
 			return nil
 		}
@@ -255,13 +257,33 @@ func resolveExisting(p string) string {
 	}
 }
 
-// within reports whether p is root or inside it.
+// within reports whether p is root or inside it. On Windows paths compare
+// case-insensitively, as the file system does.
 func within(p, root string) bool {
+	if runtime.GOOS == "windows" {
+		p, root = strings.ToLower(p), strings.ToLower(root)
+	}
 	if p == root {
 		return true
 	}
 	rel, err := filepath.Rel(root, p)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+	return err == nil && !filepath.IsAbs(rel) && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// msysDrive matches the drive prefix of a Git Bash (MSYS) path: /c/Users/...
+var msysDrive = regexp.MustCompile(`^/([A-Za-z])(/|$)`)
+
+// nativePath turns the paths a Windows agent's shell uses into native ones:
+// Git Bash writes C:\Users\me as /c/Users/me. Elsewhere it returns p as is.
+func nativePath(p string) string {
+	if runtime.GOOS != "windows" {
+		return p
+	}
+	if m := msysDrive.FindStringSubmatch(p); m != nil {
+		p = strings.ToUpper(m[1]) + ":\\" + p[len(m[0]):]
+	}
+	return filepath.FromSlash(p)
 }
 
 // checkPath classifies one access to one path. via names the tool or command.

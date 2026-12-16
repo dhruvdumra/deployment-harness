@@ -426,9 +426,13 @@ func TestPathologicalCommandsAreFast(t *testing.T) {
 		strings.Repeat("a", 200_000),
 		"python3 -c '" + strings.Repeat("kubectl ", 20_000) + "'",
 	} {
+		limit := 2 * time.Second
+		if raceEnabled {
+			limit = 10 * time.Second
+		}
 		start := time.Now()
 		l.bash(cmd)
-		if d := time.Since(start); d > 2*time.Second {
+		if d := time.Since(start); d > limit {
 			t.Errorf("%.40q... took %s", cmd, d)
 		}
 	}
