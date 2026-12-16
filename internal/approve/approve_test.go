@@ -179,8 +179,8 @@ func TestDecliningChangesNothing(t *testing.T) {
 }
 
 func TestRefusesToRunInsideAnAgentShell(t *testing.T) {
-	for _, marker := range []string{"CLAUDECODE", "AI_AGENT"} {
-		for _, args := range [][]string{{"PLACEHOLDER"}, {"approve", "PLACEHOLDER", "-y"}, {"reject", "PLACEHOLDER"}, {"watch"}} {
+	for _, marker := range []string{"CLAUDECODE", "CODEX_SANDBOX", "GEMINI_CLI", "AI_AGENT"} {
+		for _, args := range [][]string{{"PLACEHOLDER"}, {"approve", "PLACEHOLDER"}, {"reject", "PLACEHOLDER"}, {"watch"}} {
 			l := newLab(t)
 			c := l.propose("prod", policy.RiskWrite, "reason")
 			a, _, _ := l.app("y\n")
@@ -217,26 +217,86 @@ func TestRefusesToRunInsideAnAgentShell(t *testing.T) {
 	}
 }
 
-func TestNeedsATerminalUnlessYes(t *testing.T) {
+func TestRefusesWhenAnAgentIsAnAncestor(t *testing.T) {
+	for _, args := range [][]string{{"PLACEHOLDER"}, {"reject", "PLACEHOLDER"}, {"watch"}} {
+		l := newLab(t)
+		c := l.propose("prod", policy.RiskWrite, "reason")
+		a, _, _ := l.app("y\n")
+		// The agent cleared its environment variables, but it is still the
+		// process that started devops-approve.
+		a.FindAgent = func() (string, int, bool) { return "claude", 4242, true }
+		for i := range args {
+			if args[i] == "PLACEHOLDER" {
+				args[i] = c.ID
+			}
+		}
+		r := l.run(a, args...)
+		if r.code != 1 || !strings.Contains(r.stderr, "claude, process 4242, started this command") {
+			t.Errorf("%v: exit %d, stderr %q", args, r.code, r.stderr)
+		}
+		if got := l.get(c.ID); got.Status != changes.StatusPending {
+			t.Errorf("%v: status = %s", args, got.Status)
+		}
+	}
+}
+
+func TestNeedsATerminal(t *testing.T) {
 	l := newLab(t)
 	c := l.propose("prod", policy.RiskWrite, "reason")
-	a, _, _ := l.app("y\n")
+	for _, args := range [][]string{{c.ID}, {"reject", c.ID}, {"watch"}} {
+		a, _, _ := l.app("y\n")
+		a.Interactive = false
+		r := l.run(a, args...)
+		if r.code != 1 || !strings.Contains(r.stderr, "needs a terminal") {
+			t.Errorf("%v non-interactive: exit %d, stderr %q", args, r.code, r.stderr)
+		}
+	}
+	// -y used to approve without a terminal; it now explains why it's gone.
+	a, _, _ := l.app("")
 	a.Interactive = false
-	r := l.run(a, c.ID)
-	if r.code != 1 || !strings.Contains(r.stderr, "no terminal to confirm on") {
-		t.Errorf("non-interactive: exit %d, stderr %q", r.code, r.stderr)
+	if r := l.run(a, c.ID, "-y"); r.code != 2 || !strings.Contains(r.stderr, "-y was removed") {
+		t.Errorf("-y: exit %d, stderr %q", r.code, r.stderr)
 	}
 	if got := l.get(c.ID); got.Status != changes.StatusPending {
 		t.Fatalf("status = %s", got.Status)
 	}
+}
 
-	a, _, _ = l.app("")
-	a.Interactive = false
-	if r := l.run(a, c.ID, "-y"); r.code != 0 || !strings.Contains(r.stdout, "Approved") {
-		t.Errorf("-y: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+func TestFindAgent(t *testing.T) {
+	procs := map[int]struct {
+		p    proc
+		ppid int
+	}{
+		100: {proc{pid: 100, comm: "devops-approve"}, 90},
+		90:  {proc{pid: 90, comm: "bash", argv: []string{"/bin/bash", "-c", "devops-approve x"}}, 80},
+		80:  {proc{pid: 80, comm: "node", argv: []string{"node", "--no-warnings", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"}}, 1},
+		70:  {proc{pid: 70, comm: "zsh", argv: []string{"-zsh"}}, 60},
+		60:  {proc{pid: 60, comm: "Terminal", argv: []string{"/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"}}, 1},
+		50:  {proc{pid: 50, comm: "bash"}, 40},
+		40:  {proc{pid: 40, comm: "claude"}, 1},
+		30:  {proc{pid: 30, comm: "python3", argv: []string{"python3", "/opt/aider/bin/aider", "--yes"}}, 1},
+		20:  {proc{pid: 20, comm: "node", argv: []string{"node", "server.js", "claude"}}, 1},
 	}
-	if got := l.get(c.ID); got.ApprovedBy() != "alice@laptop" {
-		t.Errorf("approval = %+v", got.Approval)
+	read := func(pid int) (proc, int, bool) {
+		e, ok := procs[pid]
+		return e.p, e.ppid, ok
+	}
+	for _, c := range []struct {
+		start int
+		name  string
+		found bool
+	}{
+		{100, "claude", true}, // node running Claude Code's cli.js
+		{70, "", false},       // a person's terminal
+		{50, "claude", true},  // the native claude binary
+		{30, "aider", true},
+		{20, "", false}, // "claude" as an argument of another script
+		{999, "", false},
+	} {
+		name, _, found := findAgent(c.start, read)
+		if name != c.name || found != c.found {
+			t.Errorf("from %d: got %q %v, want %q %v", c.start, name, found, c.name, c.found)
+		}
 	}
 }
 

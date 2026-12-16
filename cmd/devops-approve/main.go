@@ -33,6 +33,7 @@ func main() {
 		Color:       isTerminal(os.Stdout) && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb",
 		User:        approver(),
 		Version:     version,
+		FindAgent:   approve.AgentAncestor,
 	}
 	code := app.Run(ctx, os.Args[1:])
 	stop()
