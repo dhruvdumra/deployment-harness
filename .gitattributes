@@ -1,0 +1,5 @@
+# Check out text files with LF everywhere, Windows included: the guard hook's
+# wrapper (scripts/*.sh) runs in Git Bash, which chokes on CRLF, and the
+# generated .claude/ files are compared byte for byte with internal/scaffold.
+* text=auto eol=lf
+*.png binary

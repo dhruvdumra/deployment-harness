@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # run on any branch from the Actions tab or the API
 
 permissions:
   contents: read
@@ -24,6 +25,23 @@ jobs:
         run: go test -race ./...
       - name: build
         run: make build
+
+  # The guard, the dev hook script and init deal with paths and processes:
+  # run the unit tests where contributors and users run them too.
+  test-os:
+    name: unit tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: unit tests
+        run: go test ./...
 
   kind:
     name: integration (kind)

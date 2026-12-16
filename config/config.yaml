@@ -50,3 +50,15 @@ changes:
   # Proposed changes, one JSON file each. devops-approve reads the same
   # directory, so both must use this config. Relative to the project root.
   dir: state/changes
+
+# `devops-mcp guard`, the Claude Code hook, keeps the agent's own shell away
+# from infrastructure: kubectl, helm, terraform, aws, gcloud, az, vault and
+# friends are blocked unless the call stays local (kubectl explain, helm
+# template, terraform fmt/validate, ...), and devops-approve always is.
+guard:
+  # More CLIs to block, e.g. an in-house deploy tool.
+  block: []
+  # Commands the agent may run in its shell anyway, as argument patterns
+  # ("*" matches the rest). Their output is neither redacted nor audited.
+  allow: []
+  #  - "aws s3 ls *"

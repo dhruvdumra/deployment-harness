@@ -33,8 +33,8 @@ fmt-check:
 
 lint: fmt-check vet
 
-check: build ## Validate config and kubectl contexts
-	./bin/devops-mcp -check
+check: build ## Validate config and kubectl contexts, and report the agent's guardrails
+	./bin/devops-mcp check
 
 lab-up: ## Create kind clusters (dev, prod) with broken demo workloads and a bad rollout in prod
 	./scripts/lab-up.sh

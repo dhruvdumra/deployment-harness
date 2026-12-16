@@ -409,7 +409,8 @@ func TestKubectlFailuresAreReported(t *testing.T) {
 }
 
 func TestKubeconfigOverride(t *testing.T) {
-	cfg, err := config.Parse([]byte("environments:\n  dev: {k8s_context: c, kubeconfig: /etc/kube/dev.yaml}\n"))
+	kc := filepath.Join(t.TempDir(), "dev.yaml") // absolute on every OS
+	cfg, err := config.Parse([]byte("environments:\n  dev: {k8s_context: c, kubeconfig: '" + kc + "'}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +421,7 @@ func TestKubeconfigOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasArg(r.last(t).argv, "--kubeconfig=/etc/kube/dev.yaml") {
+	if !hasArg(r.last(t).argv, "--kubeconfig="+kc) {
 		t.Errorf("argv = %q", r.last(t).argv)
 	}
 	if out.Pods == nil || out.Count != 0 {

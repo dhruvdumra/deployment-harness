@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/dhruvdumra/deployment-harness/internal/approve"
 	"github.com/dhruvdumra/deployment-harness/internal/config"
 	"github.com/dhruvdumra/deployment-harness/internal/server"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/changetools"
@@ -192,17 +194,33 @@ func (e *e2e) revision() string {
 }
 func (e *e2e) replicas() string { return e.jsonpath("{.spec.replicas}") }
 
-// approve runs the real devops-approve binary.
-func (e *e2e) approve(bin string, extraEnv []string, args ...string) (int, string) {
+// approve runs the real devops-approve binary the way a person would: in a
+// terminal (a pseudo-terminal from script(1)), answering the prompt with
+// answer.
+func (e *e2e) approve(bin string, extraEnv []string, answer string, args ...string) (int, string) {
 	e.t.Helper()
-	cmd := exec.Command(bin, append(args, "-config", e.cfgPath)...)
+	argv := append([]string{bin}, append(args, "-config", e.cfgPath)...)
+	var cmd *exec.Cmd
+	if runtime.GOOS == "darwin" {
+		cmd = exec.Command("script", append([]string{"-q", "/dev/null"}, argv...)...)
+	} else {
+		quoted := make([]string, len(argv))
+		for i, a := range argv {
+			quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+		cmd = exec.Command("script", "-qec", strings.Join(quoted, " "), "/dev/null")
+	}
 	// A person's terminal: none of the variables agents set in their shells.
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "CLAUDECODE=") && !strings.HasPrefix(kv, "AI_AGENT=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
+	// The pseudo-terminal turns colour on, which splits "Approved <id>" with
+	// escape codes; the tests match plain text.
+	cmd.Env = append(cmd.Env, "NO_COLOR=1")
 	cmd.Env = append(cmd.Env, extraEnv...)
+	cmd.Stdin = strings.NewReader(answer)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -270,7 +288,7 @@ func TestKindProdRollbackNeedsHumanApproval(t *testing.T) {
 	}
 
 	// devops-approve refuses to run from an agent's shell...
-	code, out := e.approve(bin, []string{"CLAUDECODE=1"}, p.ChangeID, "-y")
+	code, out := e.approve(bin, []string{"CLAUDECODE=1"}, "y\n", p.ChangeID)
 	if code != 1 || !strings.Contains(out, "inside an AI agent's session") {
 		t.Fatalf("devops-approve in an agent shell: exit %d\n%s", code, out)
 	}
@@ -278,8 +296,12 @@ func TestKindProdRollbackNeedsHumanApproval(t *testing.T) {
 		t.Fatalf("apply after a refused approval: %q", msg)
 	}
 
-	// ...and works from a person's terminal.
-	code, out = e.approve(bin, nil, p.ChangeID, "-y", "-m", "e2e: diff checked")
+	// ...and works from a person's terminal. (Not when this test itself runs
+	// under an AI agent: devops-approve rightly refuses then.)
+	if name, _, found := approve.AgentAncestor(); found {
+		t.Skipf("%s started this test, so devops-approve refuses to approve; run `make test-kind` in your own terminal", name)
+	}
+	code, out = e.approve(bin, nil, "y\n", p.ChangeID, "-m", "e2e: diff checked")
 	if code != 0 || !strings.Contains(out, "Approved "+p.ChangeID) {
 		t.Fatalf("devops-approve: exit %d\n%s", code, out)
 	}

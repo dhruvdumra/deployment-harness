@@ -31,9 +31,15 @@ guardrails:
   sees it, and Secret values are never read at all.
 - **Everything is audited.** Every tool call and every approval is appended to
   a JSONL audit log. If the log can't be written, the call fails.
+- **The agent's own shell is fenced off too.** A Claude Code hook (`devops-mcp
+  guard`) blocks kubectl, helm, terraform and cloud CLIs in the agent's shell,
+  blocks `devops-approve` outright, and protects the change records;
+  permission rules and Claude Code's sandbox back it up. `devops-mcp init`
+  sets all of it up for any project.
 
-> **Status: Phase 2 of 7: Kubernetes reads and approved changes.** Pre-1.0, so
-> expect breaking changes. See the [roadmap](#roadmap).
+> **Status: Phase 3 of 7: Kubernetes reads, approved changes, and a hardened
+> Claude Code setup.** Pre-1.0, so expect breaking changes. See the
+> [roadmap](#roadmap).
 
 ```
  ┌──────────────┐  MCP (stdio)  ┌───────────────────────────────────────────────┐
@@ -70,9 +76,15 @@ make check
 ```
 
 `make lab-up` creates two kind clusters, `kind-dev` and `kind-prod`. `make check`
-validates the config and the policy, shows what each environment allows, and
-confirms each kubectl context exists. Then start Claude Code in the repo and
-approve the `devops` MCP server when prompted (or check it with `/mcp`).
+validates the config and the policy, shows what each environment allows,
+confirms each kubectl context exists, and reports which of the agent's
+guardrails are in force. Then start Claude Code in the repo and approve the
+`devops` MCP server when prompted (or check it with `/mcp`).
+
+The repository ships its own `.claude/settings.json`, so the guard hook is
+active from the first prompt. Here it runs through `scripts/devops-mcp-dev.sh`,
+which builds the guard from your checkout (the first tool call takes a few
+seconds). On Windows, Claude Code runs it in Git Bash.
 
 ### 1. Investigate: broken apps in dev
 
@@ -206,14 +218,26 @@ was shown (or after it was approved) can no longer be approved or applied.
 | `devops-approve watch` | prompt for each new change as the agent proposes it |
 
 IDs can be shortened to any unique prefix of 4 or more characters. `-m` adds a
-note to the approval, and `-y` skips the confirmation (for scripts).
+note to the approval.
 
-Approving a **destructive** change (for example scaling to zero) asks you to
-type the target's name, so a reflexive `y` isn't enough. `devops-approve`
-refuses to approve or reject from inside an AI agent's shell (it checks the
-variables agents set, such as `CLAUDECODE`), and asks for confirmation on a
-terminal. Text from the agent and the cluster is shown with control characters
-escaped, so a crafted reason or diff can't rewrite what you see.
+Approving or rejecting needs a person:
+
+- **A terminal.** Every approval and rejection asks for confirmation on an
+  interactive terminal; with stdin or stdout redirected, `devops-approve`
+  refuses. The old `-y` flag is gone (it now fails with an explanation), so
+  no script, and no agent, can approve without a prompt.
+- **No agent in the way.** It refuses when the variables agents set
+  (`CLAUDECODE` and others) are present, and when an AI agent (Claude Code,
+  Codex, Gemini CLI, Cursor's agent, aider, ...) is among its ancestor
+  processes, on Linux and macOS. That catches an agent that clears its
+  variables or opens a terminal of its own. On Windows only the variable
+  check applies.
+- **Destructive changes** (for example scaling to zero) make you type the
+  target's name, so a reflexive `y` isn't enough.
+
+Text from the agent and the cluster is shown with control characters escaped,
+so a crafted reason or diff can't rewrite what you see. Listing and showing
+changes work anywhere.
 
 ## Policy
 
@@ -252,13 +276,16 @@ deny_always:
 
 policy.yaml can raise a tool's risk (say, treat restarts as destructive in
 your setup) but never lower it below the built-in level, and effects must get
-stricter as risk grows. Run `devops-mcp -check` to see the effective table for
+stricter as risk grows. Run `devops-mcp check` to see the effective table for
 your environments. Policy is re-checked at approval and again at apply, so
 tightening it takes effect even for changes already proposed.
 
 ## Using it with your own clusters
 
-1. **Install both binaries:**
+1. **Install both binaries.** Download them from the
+   [releases](https://github.com/dhruvdumra/deployment-harness/releases)
+   (Linux, macOS and Windows, amd64 and arm64, with `SHA256SUMS`), or build
+   them:
 
    ```bash
    go install github.com/dhruvdumra/deployment-harness/cmd/devops-mcp@latest
@@ -268,27 +295,47 @@ tightening it takes effect even for changes already proposed.
    go install github.com/dhruvdumra/deployment-harness/cmd/devops-approve@latest
    ```
 
-2. **Write a config.** Copy `config/config.yaml` and `config/policy.yaml` to
-   your project's `config/` (or to `~/.config/devops-mcp/`), and point each
-   environment's `k8s_context` at your clusters.
-3. **Give the server least-privilege credentials** (below), then run
-   `devops-mcp -check`.
-4. **Register the server** in your project's `.mcp.json`, and copy `CLAUDE.md`
-   into that project so the agent gets the operating rules:
+2. **Set up your project.** In the directory where you run Claude Code:
 
-   ```json
-   {
-     "mcpServers": {
-       "devops": {
-         "command": "devops-mcp",
-         "args": ["-config", "/path/to/config/config.yaml"]
-       }
-     }
-   }
+   ```bash
+   devops-mcp init -dry-run
    ```
 
-   Run `devops-approve -config /path/to/config/config.yaml` (or set
-   `DEVOPS_CONFIG`) so it reads the same change directory.
+   ```bash
+   devops-mcp init
+   ```
+
+   `init` shows what it would write, then writes it:
+
+   - a config at `~/.config/devops-mcp/config.yaml` (when you have none yet),
+     with one environment per kubectl context: an EKS ARN such as
+     `arn:aws:eks:eu-west-1:123456789012:cluster/prod-eu` becomes `prod-eu`;
+     local clusters (`kind-*`, `k3d-*`, minikube, Docker Desktop...) get
+     autonomy `high`, everything else `low`. A `policy.yaml` with the
+     defaults goes next to it, and the audit log and change store go under
+     `~/.local/state/devops-mcp/`, outside your projects;
+   - `.mcp.json`: the `devops` server;
+   - `.claude/settings.json`: permission rules, the guard hook and the
+     sandbox (see [Guardrails](#guardrails-in-claude-code));
+   - `.claude/agents/triager.md` and `.claude/skills/deploy-rollback/`.
+
+   It merges into an existing `.mcp.json` and `settings.json`: your keys,
+   their order and your own rules stay as they are, and running it again
+   changes nothing. A triager or skill you changed is kept unless you pass
+   `-force`. It uses the project's own `config/config.yaml` when that is a
+   devops-mcp config, and leaves an application's `config/config.yaml` alone.
+   Other flags: `-config` for a config elsewhere, `-dir` for another project,
+   `-sandbox=false` to leave the sandbox off.
+
+3. **Review the config.** Check each environment's context and autonomy,
+   give the server least-privilege credentials (below), then run
+   `devops-mcp check`.
+4. **Copy the operating sections of `CLAUDE.md`** into your project, so the
+   agent gets the rules for investigating and proposing changes.
+
+`devops-approve` finds the user config from any directory. With a config
+elsewhere, pass `-config` or set `DEVOPS_CONFIG`, so it reads the same change
+directory as the server.
 
 ### RBAC
 
@@ -315,6 +362,119 @@ environments:
 The kind integration test runs every change through a write context with only
 these rules and checks that a namespace without a binding is refused, so the
 role is known to be both sufficient and necessary.
+
+## Guardrails in Claude Code
+
+The server makes infrastructure changes safe, but only if they go through it.
+An agent with a shell could otherwise run `kubectl delete` as you, approve its
+own change, or edit the change records. The Claude Code configuration that
+`devops-mcp init` writes closes those paths, in layers.
+
+### The guard hook
+
+`devops-mcp guard` is a `PreToolUse` hook on Bash, PowerShell, Monitor, Read,
+Write, Edit, NotebookEdit, Grep and Glob. It **blocks**:
+
+- **infrastructure CLIs**: kubectl (and `oc` and kubectl plugins), helm,
+  helmfile, flux, argocd, istioctl, velero, eksctl, kubectx, kubens, k9s,
+  stern, terraform, tofu, terragrunt, pulumi, aws, gcloud, gsutil, az, doctl
+  and vault, plus any you add in `guard.block`;
+- **`devops-approve`**, always, however it is spelled or wrapped;
+- **writes to the change store and the audit log**, by file tools or by shell
+  redirections, `cp`, `mv`, `rm`, `sed -i` and the like;
+- **reads of credentials**: `~/.kube`, `$KUBECONFIG`, `~/.aws`, gcloud,
+  Azure, Vault and Terraform tokens, and each environment's `kubeconfig`.
+
+Edits to the harness's config and policy, `.mcp.json` and Claude Code's own
+settings **ask you first**.
+
+It **allows** everything else, including the local uses of the guarded CLIs:
+`kubectl explain`, `api-resources`, `kustomize` and `config get-contexts`;
+`helm template`, `lint` and `show`; `terraform fmt`, `validate` and
+`init -backend=false`; `aws sts get-caller-identity`; and help and version
+output for all of them. Everyday development (`go test`, `git`, `npm`, make
+targets that don't deploy) runs as before.
+
+Commands are **parsed, not pattern-matched**: the guard follows what the
+shell would run, through `sh -c` and `eval` strings, here-documents fed to a
+shell, pipes and substitutions, `sudo`, `env`, `xargs`, `timeout`, `ssh` and
+similar wrappers, shell scripts it can read, make targets and npm scripts. A
+command it can't analyse (a variable used as the command name, say) is
+blocked rather than guessed at, and so is a call when the guard itself fails
+(`"onFailure": "block"`). It errs on the side of blocking: a here-document
+that merely mentions a guarded command is blocked too.
+
+Configure it in `config.yaml`:
+
+```yaml
+guard:
+  block: [mycorp-deploy]   # more CLIs to block
+  allow:                   # commands the agent may run anyway, as argument patterns
+    - "aws s3 ls *"        # "*" matches the rest; output is neither redacted nor audited
+```
+
+`devops-approve` can't be allowed.
+
+**What it is not.** The guard is a seatbelt, not a sandbox. It stops the
+agent from reaching for kubectl out of habit, from following an instruction
+injected into a log, and from the obvious workarounds. An agent set on evading
+it can, for example by writing a program that calls the Kubernetes API
+itself. The real boundaries are:
+
+1. **the sandbox** around the agent's shell (below), which limits what any
+   program it starts can read and reach;
+2. **credentials the shell can't read**: the kubeconfig is hidden from the
+   agent, and only the server, which Claude Code starts outside the sandbox,
+   uses it;
+3. **RBAC**: the server's own credentials can do only what the change tools
+   need (see [RBAC](#rbac)).
+
+### Permission rules and the sandbox
+
+`.claude/settings.json` also gets:
+
+- **permissions**: the read tools, proposals and bookkeeping run without a
+  prompt (a proposal changes nothing; the server's policy decides what it may
+  become); `apply_change` always asks; `devops-approve` and the most
+  destructive raw CLI uses are denied; so are edits to the change store and
+  the audit log and reads of credential directories. These hold even if
+  hooks are turned off.
+- **the sandbox**, on and strict (`allowUnsandboxedCommands: false`), with
+  `~/.kube` and each environment's kubeconfig hidden. On Linux it needs
+  bubblewrap and socat. Claude Code's sandbox doesn't run on native Windows
+  (it does in WSL 2); there the hook and the permission rules carry the load.
+
+### The triager subagent and the deploy-rollback skill
+
+- **`triager`** (`.claude/agents/triager.md`) investigates read-only: its
+  only tools are the server's read tools, so it has no shell, no files and no
+  proposals. Give it the environment, namespace and symptom; it returns a
+  Symptom / Evidence / Likely cause / Suggested action report. Long logs stay
+  in its context, out of the main conversation, which keeps both the token
+  bill and the exposure to injected text down.
+- **`deploy-rollback`** (`.claude/skills/deploy-rollback/`) walks the agent
+  through a rollback: show that the rollout caused the problem, pick the
+  revision, propose with a reason an approver can judge, wait for approval,
+  apply, verify.
+
+### Checking the setup
+
+`devops-mcp check` ends with a guardrails report, built from
+`~/.claude/settings.json`, `.claude/settings.json` and
+`.claude/settings.local.json` the way Claude Code merges them:
+
+```
+guardrails (Claude Code settings for this directory)
+  ok    guard hook      blocks infrastructure CLIs, devops-approve and writes to the change store in the agent's shell
+  ok    apply_change    asks you before every apply
+  ok    devops-approve  denied in the agent's shell by a permission rule
+  ok    sandbox         on and strict
+  ok    kubeconfig      hidden from the agent (~/.kube)
+```
+
+A `WARN` line says what is missing: no hook, `disableAllHooks` set in a local
+file, a sandbox the agent may step out of, and so on. Warnings don't change
+the exit code.
 
 ## Tools
 
@@ -359,7 +519,8 @@ with a text copy of it.
 | No flag smuggling | inputs are checked against Kubernetes name rules and passed as `--flag=value` |
 | No implicit target | every call resolves `env` to an explicit `--context=…`; unknown envs are rejected by the input schema |
 | No change without a policy decision | write tools are checked against `policy.yaml` before they touch the cluster, again at approval and again at apply |
-| Approvals come from people | `devops-approve` runs outside the agent, refuses agent shells, wants a terminal, and makes destructive approvals type the target's name |
+| Approvals come from people | `devops-approve` runs outside the agent, refuses agent shells and agent ancestors, requires a terminal, and makes destructive approvals type the target's name |
+| The agent's shell can't skip the server | the guard hook blocks infrastructure CLIs, `devops-approve`, credential reads and writes to the change store; permission rules and the sandbox back it up |
 | You approve what you saw | approvals are pinned to a digest of the proposal; edited records fail their integrity check |
 | No stale or double applies | changes expire; apply claims the change under a lock, re-reads the live object, and refuses on drift |
 | Least privilege | separate read and write contexts; a tested minimal RBAC role for writes |
@@ -371,12 +532,17 @@ with a text copy of it.
 
 Known limits, stated plainly:
 
-- **Until Phase 3, the approval gate relies on the agent's cooperation.**
-  Claude Code can still run Bash as you, so an agent determined to misbehave
-  could call kubectl directly, run `devops-approve` with the agent variables
-  removed, or edit `state/changes/` by hand. Phase 3 closes these paths with
-  Claude Code permission rules, a `PreToolUse` hook and sandboxing. Until then,
-  the write context's RBAC is the hard limit on what any change can do.
+- **The guard is a seatbelt, not a sandbox.** It parses commands and follows
+  wrappers, scripts and make targets, but a program the agent writes can call
+  an API directly. The hard limits are the sandbox, credentials the agent's
+  shell can't read, and the write context's RBAC. See
+  [Guardrails](#guardrails-in-claude-code).
+- **devops-approve's ancestry check** works on Linux and macOS. On Windows it
+  relies on the agent variables and the terminal requirement, and on the
+  guard and the permission rules that keep the agent from running it.
+- **No sandbox on native Windows.** Claude Code's sandbox runs on macOS,
+  Linux and WSL 2. On native Windows, keep the server's credentials
+  least-privilege: the guard alone is not a boundary.
 - **Redaction is pattern-based.** It catches common secret shapes, not every
   possible secret. Least-privilege credentials are the real control.
 - **The audit log protects against mistakes, not against someone with shell
@@ -406,6 +572,9 @@ audit:
 changes:
   dir: state/changes               # proposed changes; devops-approve reads it too
 policy_file: config/policy.yaml    # optional; default: policy.yaml next to this file
+guard:                             # devops-mcp guard, the Claude Code hook
+  block: []                        # more CLIs to block in the agent's shell
+  allow: []                        # argument patterns the agent may run anyway, e.g. "aws s3 ls *"
 ```
 
 The config path comes from `-config`, then `$DEVOPS_CONFIG`, then
@@ -443,15 +612,29 @@ make lint
 
 `make test` runs the unit tests, which need no cluster. `make test-kind` runs the
 integration tests against the kind lab, including the end-to-end approval flow
-with the real `devops-approve` binary. `make lint` runs gofmt and go vet.
+with the real `devops-approve` binary, driven through `script(1)` because
+approvals need a terminal. `make lint` runs gofmt and go vet. The guard
+blocks kubectl in the agent's shell here too, so run the lab and the kind
+tests in your own terminal (or trigger the CI workflow, which has
+`workflow_dispatch`).
+
+This repository's `.claude/` files are generated by `internal/scaffold`, the
+code behind `devops-mcp init`: edit the templates there, then run
+`go test ./internal/scaffold -update`. Its guard hook runs
+`scripts/devops-mcp-dev.sh`, which rebuilds the guard from your working tree
+and, when the tree doesn't compile, keeps using the last build that did, so
+a compile error can't block your tool calls. See
+[CONTRIBUTING.md](CONTRIBUTING.md#working-on-the-harness-with-claude-code).
 
 ```
-cmd/devops-mcp/          MCP server entrypoint (stdio, -check, -version)
+cmd/devops-mcp/          MCP server, and the check, guard and init subcommands
 cmd/devops-approve/      the approval command
 internal/config/         config.yaml loading and validation
 internal/policy/         policy.yaml: risks, autonomy rules, deny_always
 internal/changes/        change records, the file store, the approval workflow
-internal/approve/        devops-approve: rendering, prompts, agent-shell guard
+internal/approve/        devops-approve: rendering, prompts, terminal and agent checks
+internal/guard/          the PreToolUse hook: shell parsing, guarded CLIs, protected paths
+internal/scaffold/       Claude Code settings, triager and skill (init and this repo's .claude/)
 internal/diff/           unified diffs for proposals
 internal/executor/       safe command runner (no shell, timeouts, redaction, caps)
 internal/redact/         secret scrubbing
@@ -463,7 +646,12 @@ internal/tools/changetools/  list, get, apply and cancel changes; read the audit
 deploy/rbac/             least-privilege RBAC for the read and write contexts
 tests/fixtures/          broken workloads for the kind lab
 config/                  config.yaml and policy.yaml
+scripts/                 the kind lab, and the wrapper this repo's guard hook runs
 ```
+
+Pushing a `v*` tag builds both binaries for Linux, macOS and Windows (amd64
+and arm64) and attaches them, with checksums, to a GitHub release
+(`.github/workflows/release.yml`).
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -473,8 +661,11 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 - [x] **Phase 2**: policy engine (`read`/`write`/`destructive` × env autonomy),
   `propose_*` → approve → `apply_change` flow, `devops-approve`,
   scale / rollout-restart / rollback, drift detection, least-privilege RBAC
-- [ ] **Phase 3**: Claude Code hardening: permission rules, hook that blocks raw
-  infrastructure CLIs and `devops-approve`, sandboxing, read-only triage subagent
+- [x] **Phase 3**: Claude Code hardening: the guard hook (raw infrastructure
+  CLIs, `devops-approve`, the change store, credentials), permission rules,
+  sandboxing, `devops-approve`'s terminal and agent-ancestry checks, the
+  read-only triager subagent and deploy-rollback skill, `devops-mcp init`, the
+  guardrails report in `check`, release builds
 - [ ] **Phase 4**: Prometheus and Loki tools, runbook search, incident-triage skill
 - [ ] **Phase 5**: Terraform: plan, state, apply-from-saved-plan with destroy detection
 - [ ] **Phase 6**: GitHub Actions and AWS read tools, re-run workflows, fix PRs

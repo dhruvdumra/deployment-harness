@@ -26,10 +26,32 @@ to acknowledge reports within a few days.
 - Making `devops-approve` show something other than what will be applied
   (for example through terminal escape sequences in a reason or diff)
 
-Out of scope until Phase 3 (and documented in the README): an agent that
-deliberately uses its own shell to run kubectl, run devops-approve with the
-agent variables removed, or edit the change files directly. Phase 3 adds the
-Claude Code permission rules, hook and sandboxing that close those paths.
+- Getting `devops-approve` to approve or reject without a person at a
+  terminal, or from a process an AI agent started, on Linux or macOS
+
+### The guard
+
+Phase 3 closed the paths that were out of scope before: an agent using its
+own shell to run kubectl, run `devops-approve`, or edit the change files. The
+guard (`devops-mcp guard`, the Claude Code hook) is now in scope. Report:
+
+- a shell command the guard allows that runs a guarded CLI against
+  infrastructure, runs `devops-approve`, writes the change store or the audit
+  log, or reads credentials, through any spelling, wrapper, expansion,
+  script or make target it claims to follow;
+- a crash, hang or malformed input that makes the guard allow a call instead
+  of blocking it;
+- an edit to the config, the policy or Claude Code's settings that the guard
+  lets through without asking;
+- settings written by `devops-mcp init` that leave a gap the README says is
+  closed.
+
+Out of scope, because the README states these limits: a program the agent
+writes that talks to an API directly (the sandbox, credentials the agent's
+shell can't read, and RBAC are the boundaries there, not the guard); anything
+that needs the user to turn hooks off, allow the command in `guard.allow`, or
+run the agent unsandboxed; and the ancestry check on Windows, where only the
+agent variables and the terminal requirement apply.
 
 ## Supported versions
 

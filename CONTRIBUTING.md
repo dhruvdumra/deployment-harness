@@ -30,6 +30,30 @@ make lint
 gofmt and go vet. Run `make lint test` before opening a pull request; CI runs
 the same checks plus the kind integration tests.
 
+## Working on the harness with Claude Code
+
+This repository's `.claude/settings.json` installs the guard hook, the same
+way `devops-mcp init` does for other projects. Here the hook runs
+`scripts/devops-mcp-dev.sh`, which builds `./cmd/devops-mcp` from your
+working tree into `bin/dev/` whenever a Go file, template, go.mod or go.sum
+is newer than the last build, so you always run the guard you are editing.
+
+The hook fails closed (`"onFailure": "block"`): if it can't run, every tool
+call is blocked. So a compile error must not stop it. When the build fails,
+the script runs the last build that worked and prints the compiler errors on
+stderr; with no earlier build it runs a `devops-mcp` installed on your PATH.
+Only when neither exists does it fail, with instructions: in your own
+terminal, check out a commit that builds and run
+`go build -o bin/dev/devops-mcp ./cmd/devops-mcp` (add `.exe` on Windows).
+
+The script is plain bash and works in Git Bash on Windows, which is what
+Claude Code uses for shell hooks there. Its fallback is tested in
+`internal/scaffold/devscript_test.go`. The `.claude/` files are generated:
+edit `internal/scaffold` and run `go test ./internal/scaffold -update`.
+
+The guard blocks kubectl in the agent's shell here too, so run `make lab-up`
+and `make test-kind` in your own terminal.
+
 ## Rules for tools
 
 1. **Register through `toolkit.Add`.** It audits the call and redacts and
@@ -88,9 +112,26 @@ the same checks plus the kind integration tests.
 - If behavior depends on a real cluster, extend `internal/tools/k8s/kind_test.go`
   (read tools) or `internal/server/kind_test.go` (the change workflow), or add
   a fixture under `tests/fixtures/` with an "expected diagnosis" comment.
+- The guard (`internal/guard`): add a case for every evasion you find, and
+  for every everyday command it must keep allowing (false positives make
+  people turn hooks off). Test evasions as unit cases, never by trying them
+  against a live agent session. `FuzzShell` looks for inputs that crash the
+  analyzer: `go test -fuzz FuzzShell ./internal/guard`.
+- `devops-mcp init` (`cmd/devops-mcp/init_test.go`) runs against a fake
+  machine (`initEnv`) and a temp project: no kubectl, no real home directory.
+- The unit tests run on Linux, macOS and Windows in CI. Use `filepath`, not
+  hard-coded `/`, wherever a path reaches the file system.
+
+## Releases
+
+Push a tag such as `v0.3.0` and `.github/workflows/release.yml` builds
+devops-mcp and devops-approve for Linux, macOS and Windows on amd64 and
+arm64, with `-trimpath` and the version in `main.version`, and attaches the
+archives and `SHA256SUMS` to a GitHub release. Tags with a `-` (`v0.3.0-rc1`)
+become pre-releases.
 
 ## Pull requests
 
 Keep pull requests focused, and explain the safety impact of the change in the
 description. Changes to `redact`, `executor`, `toolkit`, `audit`, `policy`,
-`changes` or `approve` get extra scrutiny.
+`changes`, `approve`, `guard` or `scaffold` get extra scrutiny.

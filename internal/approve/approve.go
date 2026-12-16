@@ -2,7 +2,8 @@
 // uses to approve or reject changes the agent proposed.
 //
 // It is deliberately a separate program the agent can't drive: it refuses to
-// approve from inside an AI agent's shell, and it asks for confirmation on a
+// approve from inside an AI agent's session (by its environment variables or
+// its process ancestry), and every decision is confirmed by a person at a
 // terminal.
 package approve
 
@@ -33,12 +34,13 @@ Usage:
   devops-approve watch [-env name]            prompt for each new change as it arrives
 
 A change ID may be shortened to any unique prefix of 4 or more characters.
+Approving and rejecting need a person at a terminal: they always ask for
+confirmation, and refuse to run inside an AI agent's session.
 
 Flags:
   -config path   config.yaml (default: $DEVOPS_CONFIG, ./config/config.yaml,
                  then ~/.config/devops-mcp/config.yaml)
   -m note        note to record with the approval or rejection
-  -y             approve without asking for confirmation
   -all           (list) include applied, failed, rejected, cancelled and expired
   -env name      (list, watch) only this environment
 `
@@ -55,9 +57,12 @@ type App struct {
 	// Color enables ANSI colors on Stdout.
 	Color bool
 	// User identifies the approver, e.g. alice@laptop.
-	User    string
-	Version string
-	Now     func() time.Time
+	User string
+	// FindAgent reports an AI agent among this process's ancestors (main
+	// wires it to AgentAncestor). Nil skips the check.
+	FindAgent func() (name string, pid int, found bool)
+	Version   string
+	Now       func() time.Time
 	// PollInterval is how often watch looks for new changes.
 	PollInterval time.Duration
 
@@ -78,10 +83,6 @@ type options struct {
 
 // errUsage marks command-line mistakes (exit code 2).
 var errUsage = errors.New("usage")
-
-// agentMarkers are environment variables AI coding agents set in the shells
-// they run commands in.
-var agentMarkers = []string{"CLAUDECODE", "AI_AGENT"}
 
 // Run executes the command and returns the process exit code.
 func (a *App) Run(ctx context.Context, args []string) int {
@@ -127,6 +128,10 @@ func (a *App) run(ctx context.Context, args []string) error {
 	positional, err := a.parseFlags(cmd, args)
 	if err != nil {
 		return err
+	}
+	if a.flags.yes {
+		return fmt.Errorf("%w: -y was removed: a person confirms every approval at a terminal, so an agent or a "+
+			"script can't approve a change", errUsage)
 	}
 	if cmd == "approve" && len(positional) == 0 {
 		// Bare devops-approve: show what is waiting.
@@ -175,7 +180,7 @@ func (a *App) parseFlags(cmd string, args []string) ([]string, error) {
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&a.flags.config, "config", "", "")
 	fs.StringVar(&a.flags.note, "m", "", "")
-	fs.BoolVar(&a.flags.yes, "y", false, "")
+	fs.BoolVar(&a.flags.yes, "y", false, "") // removed; parsed to explain why
 	fs.BoolVar(&a.flags.all, "all", false, "")
 	fs.StringVar(&a.flags.env, "env", "", "")
 	var positional []string
@@ -197,6 +202,17 @@ func (a *App) refuseAgentShell() error {
 			return fmt.Errorf("refusing to approve or reject changes from inside an AI agent's session ($%s is set). "+
 				"Approvals must come from a person: run devops-approve in your own terminal", v)
 		}
+	}
+	if a.FindAgent != nil {
+		if name, pid, ok := a.FindAgent(); ok {
+			return fmt.Errorf("refusing to approve or reject changes from inside an AI agent's session (%s, process %d, "+
+				"started this command). Approvals must come from a person: run devops-approve in your own terminal, "+
+				"not one the agent opened", name, pid)
+		}
+	}
+	if !a.Interactive {
+		return errors.New("devops-approve needs a terminal: a person confirms every approval and rejection. " +
+			"Run it in your own terminal")
 	}
 	return nil
 }
@@ -273,18 +289,13 @@ func (a *App) decide(ctx context.Context, id string, approve bool) error {
 	if err := a.reviewable(c, approve); err != nil {
 		return err
 	}
-	if !a.flags.yes {
-		if !a.Interactive {
-			return errors.New("no terminal to confirm on: run devops-approve in a terminal, or pass -y to skip the confirmation")
-		}
-		ok, err := a.confirm(ctx, c, approve)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			fmt.Fprintln(a.Stdout, "Nothing changed.")
-			return nil
-		}
+	ok, err := a.confirm(ctx, c, approve)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Fprintln(a.Stdout, "Nothing changed.")
+		return nil
 	}
 	return a.commit(c, approve)
 }
@@ -409,9 +420,6 @@ func (a *App) readLine(ctx context.Context) (string, error) {
 
 // watch prompts for every change that starts waiting for approval.
 func (a *App) watch(ctx context.Context) error {
-	if !a.Interactive {
-		return errors.New("watch needs a terminal to prompt on")
-	}
 	scope := "all environments"
 	if a.flags.env != "" {
 		scope = "env " + a.flags.env
