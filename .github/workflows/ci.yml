@@ -43,6 +43,25 @@ jobs:
       - name: unit tests
         run: go test ./...
 
+  observability:
+    name: integration (prometheus, loki)
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: start Prometheus and Loki
+        run: ./scripts/obs-up.sh
+      - name: integration tests
+        run: make test-obs
+      - name: container logs
+        if: failure()
+        run: |
+          docker logs --tail 100 devops-lab-prometheus || true
+          docker logs --tail 100 devops-lab-loki || true
+
   kind:
     name: integration (kind)
     runs-on: ubuntu-latest

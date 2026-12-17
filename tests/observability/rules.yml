@@ -1,0 +1,10 @@
+groups:
+  - name: lab
+    rules:
+      - alert: LabAlwaysFiring
+        expr: vector(1)
+        labels:
+          severity: warning
+        annotations:
+          summary: A test alert that always fires.
+          runbook_url: runbooks/services/high-error-rate.md
