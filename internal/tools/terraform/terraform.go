@@ -136,6 +136,7 @@ type StateListOutput struct {
 	Dir       string   `json:"dir"`
 	Count     int      `json:"count"`
 	Addresses []string `json:"addresses"`
+	Note      string   `json:"note,omitempty"`
 	Truncated bool     `json:"truncated,omitempty"`
 }
 
@@ -156,11 +157,20 @@ func (t *Tools) StateList(ctx context.Context, in StateListInput) (StateListOutp
 	if err := t.ensureInit(ctx, in.Env, dir); err != nil {
 		return StateListOutput{}, err
 	}
-	res, err := t.run(ctx, in.Env, dir, args, true)
+	res, err := t.run(ctx, in.Env, dir, args, true, 1)
 	if err != nil {
 		return StateListOutput{}, err
 	}
 	out := StateListOutput{Env: in.Env, Dir: t.dirName(in.Env, in.Dir), Addresses: []string{}}
+	if res.ExitCode != 0 {
+		// A root module that was never applied has no state yet: that's an
+		// empty list, not an error.
+		if strings.Contains(res.Stderr+res.Stdout, "No state file was found") {
+			out.Note = "No state yet: nothing has been applied in this root module."
+			return out, nil
+		}
+		return StateListOutput{}, fmt.Errorf("%s state list failed (exit %d): %s", t.binary(), res.ExitCode, tfError(res))
+	}
 	for _, l := range strings.Split(stripANSI(res.Stdout), "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			out.Addresses = append(out.Addresses, l)

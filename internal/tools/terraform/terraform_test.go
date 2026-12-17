@@ -50,6 +50,7 @@ type fakeTF struct {
 	planExit int // 0: no changes, 2: changes
 	applyErr string
 	failInit bool
+	noState  bool
 }
 
 func (f *fakeTF) Run(_ context.Context, argv []string, opts executor.Options) (*executor.Result, error) {
@@ -82,6 +83,8 @@ func (f *fakeTF) Run(_ context.Context, argv []string, opts executor.Options) (*
 		} else {
 			res.Stdout = "terraform_data.a: Creating...\n\nApply complete! Resources: 1 added, 1 changed, 0 destroyed.\n"
 		}
+	case args[0] == "state" && args[1] == "list" && f.noState:
+		res.ExitCode, res.Stderr = 1, "No state file was found!\n\nState management commands require a state file."
 	case args[0] == "state" && args[1] == "list":
 		res.Stdout = "aws_instance.web\nmodule.vpc.aws_subnet.a[\"x\"]\n"
 	case args[0] == "state" && args[1] == "show":
@@ -369,6 +372,12 @@ func TestState(t *testing.T) {
 	if err != nil || list.Count != 2 || list.Addresses[1] != `module.vpc.aws_subnet.a["x"]` || list.Dir != "infra/prod" {
 		t.Errorf("list %+v %v", list, err)
 	}
+	l.tf.noState = true
+	empty, err := l.t.StateList(ctx, StateListInput{Env: "prod"})
+	if err != nil || empty.Count != 0 || !strings.Contains(empty.Note, "No state yet") {
+		t.Errorf("never applied: %+v %v", empty, err)
+	}
+	l.tf.noState = false
 	show, err := l.t.StateShow(ctx, StateShowInput{Env: "prod", Address: "aws_instance.web"})
 	if err != nil || !strings.Contains(show.Resource, `ami = "ami-123"`) {
 		t.Errorf("show %+v %v", show, err)
