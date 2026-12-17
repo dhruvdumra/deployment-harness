@@ -905,6 +905,10 @@ func (s *scope) checkWord(w word, acc access, via string) {
 			return
 		}
 	}
+	// curl -d @file, -H @file and the like read the file.
+	if v, ok := strings.CutPrefix(w.val, "@"); ok && v != "" {
+		cands = append(cands, v)
+	}
 	for _, c := range cands {
 		if c == "" {
 			continue

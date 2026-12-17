@@ -21,6 +21,7 @@ import (
 	"github.com/dhruvdumra/deployment-harness/internal/changes"
 	"github.com/dhruvdumra/deployment-harness/internal/config"
 	"github.com/dhruvdumra/deployment-harness/internal/executor"
+	"github.com/dhruvdumra/deployment-harness/internal/httpapi"
 	"github.com/dhruvdumra/deployment-harness/internal/policy"
 	"github.com/dhruvdumra/deployment-harness/internal/redact"
 )
@@ -30,6 +31,8 @@ type Toolkit struct {
 	Server *mcp.Server
 	Config *config.Config
 	Runner executor.Runner
+	// HTTP makes the requests of HTTP-backed tools (Prometheus, Loki).
+	HTTP   *httpapi.Client
 	Audit  *audit.Logger
 	Logger *slog.Logger
 	// Policy is checked before every environment-scoped tool runs. Nil skips

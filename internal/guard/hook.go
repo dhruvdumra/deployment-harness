@@ -52,15 +52,14 @@ func FromConfig(cfg *config.Config, projectDir, home string) (*Guard, error) {
 	o.Confirm = append(o.Confirm, "~/.claude/settings.json", "~/.claude.json")
 	if cfg != nil {
 		o.Protected = []string{cfg.ChangesDir(), cfg.AuditPath()}
-		o.Confirm = append(o.Confirm, cfg.Path)
+		if cfg.Path != "" {
+			o.Confirm = append(o.Confirm, cfg.Path)
+		}
 		if p, _ := cfg.PolicyPath(); p != "" {
 			o.Confirm = append(o.Confirm, p)
 		}
-		for _, name := range cfg.EnvNames() {
-			if kc := cfg.Environments[name].Kubeconfig; kc != "" {
-				o.Credentials = append(o.Credentials, cfg.Resolve(kc))
-			}
-		}
+		// Kubeconfigs and API token files.
+		o.Credentials = append(o.Credentials, cfg.CredentialFiles()...)
 		o.Block, o.Allow = cfg.Guard.Block, cfg.Guard.Allow
 	}
 	return New(o)

@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build install test test-race test-kind vet fmt fmt-check lint check lab-up lab-down clean
+.PHONY: all build install test test-race test-kind test-obs vet fmt fmt-check lint check lab-up lab-down obs-up obs-down clean
 
 all: lint test build
 
@@ -21,9 +21,14 @@ test-race:
 test-kind: ## Integration tests against the kind lab (run `make lab-up` first)
 	go test -tags kind -count=1 -v ./internal/tools/k8s/ ./internal/server/
 
+test-obs: ## Integration tests against Prometheus and Loki (run `make obs-up` first)
+	PROM_URL=$${PROM_URL:-http://localhost:9090} LOKI_URL=$${LOKI_URL:-http://localhost:3100} \
+		go test -tags observability -count=1 -v ./internal/tools/obs/
+
 vet:
 	go vet ./...
 	go vet -tags kind ./...
+	go vet -tags observability ./...
 
 fmt:
 	gofmt -w .
@@ -41,6 +46,12 @@ lab-up: ## Create kind clusters (dev, prod) with broken demo workloads and a bad
 
 lab-down:
 	./scripts/lab-down.sh
+
+obs-up: ## Start Prometheus and Loki in Docker (localhost:9090, localhost:3100)
+	./scripts/obs-up.sh
+
+obs-down:
+	./scripts/obs-down.sh
 
 clean:
 	rm -rf bin dist coverage.out

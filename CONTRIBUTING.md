@@ -61,7 +61,12 @@ and `make test-kind` in your own terminal.
    directly.
 2. **Run commands only through `executor.Runner`.** Never use a shell or
    `exec.Command` directly; that is what makes timeouts, capture limits and
-   tests with a fake runner work.
+   tests with a fake runner work. HTTP APIs go through `httpapi.Client`
+   (`tk.HTTP`): GET only, no redirects, a timeout and a size cap. Build the
+   path from fixed strings and validated names only (`api/v1/label/<name>/values`
+   with the name checked against a strict pattern), and put everything else,
+   queries included, in query values. Endpoints and tokens come from the
+   config, never from tool input.
 3. **Validate every input** against the strictest rule that fits (DNS-1123 names,
    duration patterns, ...). Pass values as `--flag=value`, never as a separate
    argument that could be read as a flag. Return `toolkit.Invalid(...)` for
@@ -112,6 +117,11 @@ and `make test-kind` in your own terminal.
 - If behavior depends on a real cluster, extend `internal/tools/k8s/kind_test.go`
   (read tools) or `internal/server/kind_test.go` (the change workflow), or add
   a fixture under `tests/fixtures/` with an "expected diagnosis" comment.
+- HTTP tools: unit-test against an `httptest` server that answers the way the
+  real API does (including its error format), and assert on the request's
+  path and query values. Behavior that depends on the real server goes in
+  `internal/tools/obs/live_test.go` (`make obs-up && make test-obs`, and a CI
+  job).
 - The guard (`internal/guard`): add a case for every evasion you find, and
   for every everyday command it must keep allowing (false positives make
   people turn hooks off). Test evasions as unit cases, never by trying them

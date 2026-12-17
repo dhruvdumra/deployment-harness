@@ -46,8 +46,9 @@ type Options struct {
 	HookTimeout int // seconds
 	// Absolute paths the agent must not write.
 	ChangesDir, AuditPath string
-	// Kubeconfig files besides ~/.kube that the agent must not read.
-	Kubeconfigs []string
+	// Credential files besides ~/.kube that the agent must not read:
+	// kubeconfigs and API token files.
+	CredentialFiles []string
 	// Sandbox turns on Claude Code's Bash sandbox.
 	Sandbox bool
 	// AllowedDomains for the sandbox's network (package registries for
@@ -132,7 +133,7 @@ func (o Options) denyRules() []string {
 	for _, d := range CredentialDirs {
 		deny = append(deny, "Read("+d+"/**)")
 	}
-	for _, kc := range o.Kubeconfigs {
+	for _, kc := range o.CredentialFiles {
 		deny = append(deny, "Read("+o.pathRule(kc)+")")
 	}
 	return deny
@@ -269,7 +270,7 @@ func Apply(settings *Object, o Options) ([]string, error) {
 		}
 		// The sandbox's standard preset already hides ~/.aws, gcloud and
 		// Azure credentials, but not kubeconfigs.
-		for _, p := range append([]string{"~/.kube"}, o.Kubeconfigs...) {
+		for _, p := range append([]string{"~/.kube"}, o.CredentialFiles...) {
 			p = o.pathRule(p)
 			if strings.HasPrefix(p, "/") && !strings.HasPrefix(p, "//") {
 				p = "." + p // sandbox paths: ./ is the project

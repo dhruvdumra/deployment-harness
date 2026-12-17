@@ -25,9 +25,14 @@ to acknowledge reports within a few days.
   than the one applied, expired, or was applied twice
 - Making `devops-approve` show something other than what will be applied
   (for example through terminal escape sequences in a reason or diff)
-
 - Getting `devops-approve` to approve or reject without a person at a
   terminal, or from a process an AI agent started, on Linux or macOS
+- Making a Prometheus or Loki tool send a request other than a GET to the
+  configured endpoint and the tool's own path (another host, another path,
+  a header), sending a bearer token anywhere else (a redirect, say), or
+  returning more than the configured caps
+- Making `runbook_get` open a file that isn't a runbook in a configured
+  directory
 
 ### The guard
 
@@ -52,6 +57,11 @@ shell can't read, and RBAC are the boundaries there, not the guard); anything
 that needs the user to turn hooks off, allow the command in `guard.allow`, or
 run the agent unsandboxed; and the ancestry check on Windows, where only the
 agent variables and the terminal requirement apply.
+
+Also out of scope, for the same reason: data a PromQL or LogQL query can see
+although a `deny_always` rule hides its namespace from reads (namespace rules
+don't parse queries; deny the tools or scope their credentials), and content
+in your own runbooks, which is trusted like CLAUDE.md.
 
 ## Supported versions
 

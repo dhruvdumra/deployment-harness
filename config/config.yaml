@@ -22,25 +22,39 @@ environments:
     aws_profile: prod
     terraform_dirs: [infra/envs/prod]
     autonomy: low           # writes need approval; destructive changes are denied
+    # Each environment can have its own Prometheus and Loki (they override
+    # the module's url below). Tokens live in a file, never in this config;
+    # the guard hides the file from the agent's shell like a kubeconfig.
+    # prometheus: { url: "https://prometheus.prod.example.com", bearer_token_file: ~/.config/devops-mcp/prom-prod.token }
+    # loki: { url: "https://loki.prod.example.com", tenant: prod }
 
 # What each autonomy level means, and the rules that hold everywhere, live in
 # policy.yaml next to this file.
 
-# Only `k8s` is implemented so far; the rest are parsed but ignored.
+# terraform, aws and github are parsed but not implemented yet.
 modules:
   k8s: true
   terraform: false
   aws: false
   github: { enabled: false, repo: "myorg/myapp" }
+  # Metrics and logs. Turn a module on and give it a url, used by every
+  # environment that doesn't set its own.
   prometheus: { enabled: false, url: "http://prometheus:9090" }
   loki: { enabled: false, url: "http://loki:3100" }
+
+# Markdown runbooks for runbook_search and runbook_get. Relative to the
+# project root.
+runbooks:
+  dirs: [runbooks]
 
 limits:
   max_output_chars: 20000
   command_timeout_sec: 120
-  max_log_lines: 500
-  max_events: 50
+  max_log_lines: 500        # also caps loki_query
+  max_events: 50            # also caps prom_alerts
   max_replicas: 50          # the most propose_k8s_scale will ask for
+  max_series: 50            # series per Prometheus or Loki metric query
+  max_points: 60            # samples kept per series in a range query
 
 audit:
   # Relative paths resolve against the project root (the parent of config/).

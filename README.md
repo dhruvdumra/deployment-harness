@@ -36,10 +36,14 @@ guardrails:
   blocks `devops-approve` outright, and protects the change records;
   permission rules and Claude Code's sandbox back it up. `devops-mcp init`
   sets all of it up for any project.
+- **Metrics, logs and runbooks for incidents.** Read-only Prometheus and Loki
+  tools (alerts, PromQL, LogQL) and a search over your team's Markdown
+  runbooks, with an `incident-triage` skill that goes from a firing alert to
+  an evidence-backed fix.
 
-> **Status: Phase 3 of 7: Kubernetes reads, approved changes, and a hardened
-> Claude Code setup.** Pre-1.0, so expect breaking changes. See the
-> [roadmap](#roadmap).
+> **Status: Phase 4 of 7: Kubernetes, approved changes, a hardened Claude
+> Code setup, and metrics, logs and runbooks.** Pre-1.0, so expect breaking
+> changes. See the [roadmap](#roadmap).
 
 ```
  ┌──────────────┐  MCP (stdio)  ┌───────────────────────────────────────────────┐
@@ -47,6 +51,7 @@ guardrails:
  │ (agent loop) │               │  read tools ──────────┐                       │
  │              │               │  propose_* ─► policy ─┤ toolkit ─► executor ──┼─► kubectl
  │ CLAUDE.md    │               │  apply_change ─► re-check, drift check        │
+ │              │               │  prom_* loki_* ───────┤        └─► httpapi ───┼─► Prometheus, Loki
  └──────────────┘               │      │       redact · cap · audit             │
                                 └──────┼────────────────────────────────────────┘
                                        ▼
@@ -317,7 +322,7 @@ tightening it takes effect even for changes already proposed.
    - `.mcp.json`: the `devops` server;
    - `.claude/settings.json`: permission rules, the guard hook and the
      sandbox (see [Guardrails](#guardrails-in-claude-code));
-   - `.claude/agents/triager.md` and `.claude/skills/deploy-rollback/`.
+   - `.claude/agents/triager.md`, and the `incident-triage` and `deploy-rollback` skills under `.claude/skills/`.
 
    It merges into an existing `.mcp.json` and `settings.json`: your keys,
    their order and your own rules stay as they are, and running it again
@@ -377,13 +382,15 @@ Write, Edit, NotebookEdit, Grep and Glob. It **blocks**:
 
 - **infrastructure CLIs**: kubectl (and `oc` and kubectl plugins), helm,
   helmfile, flux, argocd, istioctl, velero, eksctl, kubectx, kubens, k9s,
-  stern, terraform, tofu, terragrunt, pulumi, aws, gcloud, gsutil, az, doctl
-  and vault, plus any you add in `guard.block`;
+  stern, terraform, tofu, terragrunt, pulumi, aws, gcloud, gsutil, az, doctl,
+  vault, and for metrics and logs `logcli`, `amtool` (which can silence
+  alerts) and `promtool` queries, plus any you add in `guard.block`;
 - **`devops-approve`**, always, however it is spelled or wrapped;
 - **writes to the change store and the audit log**, by file tools or by shell
   redirections, `cp`, `mv`, `rm`, `sed -i` and the like;
 - **reads of credentials**: `~/.kube`, `$KUBECONFIG`, `~/.aws`, gcloud,
-  Azure, Vault and Terraform tokens, and each environment's `kubeconfig`.
+  Azure, Vault and Terraform tokens, each environment's `kubeconfig`, and
+  the Prometheus and Loki `bearer_token_file`s.
 
 Edits to the harness's config and policy, `.mcp.json` and Claude Code's own
 settings **ask you first**.
@@ -391,7 +398,8 @@ settings **ask you first**.
 It **allows** everything else, including the local uses of the guarded CLIs:
 `kubectl explain`, `api-resources`, `kustomize` and `config get-contexts`;
 `helm template`, `lint` and `show`; `terraform fmt`, `validate` and
-`init -backend=false`; `aws sts get-caller-identity`; and help and version
+`init -backend=false`; `aws sts get-caller-identity`; `promtool check` and
+`test`; `amtool check-config`; and help and version
 output for all of them. Everyday development (`go test`, `git`, `npm`, make
 targets that don't deploy) runs as before.
 
@@ -440,18 +448,26 @@ itself. The real boundaries are:
   the audit log and reads of credential directories. These hold even if
   hooks are turned off.
 - **the sandbox**, on and strict (`allowUnsandboxedCommands: false`), with
-  `~/.kube` and each environment's kubeconfig hidden. On Linux it needs
+  `~/.kube`, each environment's kubeconfig and the API token files hidden. On Linux it needs
   bubblewrap and socat. Claude Code's sandbox doesn't run on native Windows
   (it does in WSL 2); there the hook and the permission rules carry the load.
 
-### The triager subagent and the deploy-rollback skill
+### The triager subagent and the skills
 
 - **`triager`** (`.claude/agents/triager.md`) investigates read-only: its
-  only tools are the server's read tools, so it has no shell, no files and no
-  proposals. Give it the environment, namespace and symptom; it returns a
+  only tools are the server's read tools (Kubernetes, and metrics, logs and
+  runbooks where configured), so it has no shell, no files and no proposals.
+  Give it the environment, namespace and symptom; it returns a
   Symptom / Evidence / Likely cause / Suggested action report. Long logs stay
   in its context, out of the main conversation, which keeps both the token
-  bill and the exposure to injected text down.
+  bill and the exposure to injected text down. Its tool list is written when
+  `init` runs: after turning on Prometheus or Loki, run `devops-mcp init
+  -force` to refresh it (this replaces your own edits to the triager and the
+  skills).
+- **`incident-triage`** (`.claude/skills/incident-triage/`) takes a live
+  incident from a firing alert or a report to a cause: scope it, find the
+  runbook, see when the signal changed and what changed then, read the logs
+  around it, then pick the smallest fix and verify it with the same signal.
 - **`deploy-rollback`** (`.claude/skills/deploy-rollback/`) walks the agent
   through a rollback: show that the rollout caused the problem, pick the
   revision, propose with a reason an approver can judge, wait for approval,
@@ -476,6 +492,11 @@ A `WARN` line says what is missing: no hook, `disableAllHooks` set in a local
 file, a sandbox the agent may step out of, and so on. Warnings don't change
 the exit code.
 
+Before that, `check` asks each environment's Prometheus and Loki for their
+version (a `WARN` when one doesn't answer), counts the runbooks, and notes any
+policy rule that hides a namespace from reads, since PromQL and LogQL can
+still see it.
+
 ## Tools
 
 Read tools (risk `read`):
@@ -488,6 +509,43 @@ Read tools (risk `read`):
 | `k8s_logs` | log text, redacted and capped at `max_log_lines`. `previous: true` shows the crashed instance |
 | `k8s_events` | newest-first events, capped at `max_events` |
 | `k8s_rollout_history` | a deployment's revisions: images, pod counts, change-cause, which one is live |
+
+Metrics and logs (risk `read`; registered when some environment has a
+Prometheus or a Loki):
+
+| Tool | Returns |
+|---|---|
+| `prom_alerts` | alerts Prometheus is evaluating (firing by default): name, severity, since when, labels, annotations; critical first, capped at `max_events` |
+| `prom_query` | a PromQL expression at one instant: up to `max_series` series with labels and value |
+| `prom_query_range` | a PromQL expression over a range: each series summarized (min, max, avg, last) with its samples thinned to `max_points`; the step defaults to range / `max_points` |
+| `prom_label_values` | a label's values, e.g. metric names (`__name__`) filtered with `contains` |
+| `loki_query` | LogQL over a time range: log lines by stream (redacted, at most `max_log_lines`), or series for metric queries such as `count_over_time` |
+| `loki_labels` | label names, or one label's values |
+
+Range queries and limits keep answers small: the model pays for every token,
+so a query that matches hundreds of series comes back capped, with a note to
+aggregate (`sum by`, `topk`). Errors from Prometheus and Loki (a PromQL parse
+error, say) are passed on so the model can fix its query.
+
+Runbooks (risk `read`; registered when `runbooks.dirs` is set):
+
+| Tool | Returns |
+|---|---|
+| `runbook_search` | the best-matching runbooks for an alert name or symptom, with the matching line and its section. Alert names in a runbook's front matter count most |
+| `runbook_get` | one runbook in full, by the id the search returned (never a path from the model) |
+
+A runbook is any Markdown file in those directories. Front matter is
+optional:
+
+```markdown
+---
+title: Pods in CrashLoopBackOff
+tags: [kubernetes, crashloop]
+alerts: [KubePodCrashLooping]
+---
+```
+
+`runbooks/` has examples for the lab's failures.
 
 Change tools (risk `write`; each returns a `change_id`, a diff and the next step):
 
@@ -508,8 +566,8 @@ Change management:
 | `get_audit_log` | recent audit entries, filtered by time, env, tool, status or change |
 
 Every tool requires an explicit `env` (except the change management tools,
-which act on a change that already has one) and returns structured JSON along
-with a text copy of it.
+which act on a change that already has one, and the runbook tools) and
+returns structured JSON along with a text copy of it.
 
 ## Safety model
 
@@ -528,7 +586,9 @@ with a text copy of it.
 | Secret values never read | `k8s_describe` on a Secret uses a go-template that prints only key names; the policy denies changing Secrets |
 | Bounded output and runtime | results are cut to fit `max_output_chars` and say `"truncated": true`; commands have a timeout that kills the whole process group |
 | Audit trail | append-only JSONL with redacted args, the change, the policy decision and the approver; a call whose audit write fails returns an error instead of its result |
-| Prompt-injection hygiene | CLAUDE.md and the server's instructions tell the agent tool output is untrusted; log results carry a warning field |
+| Prompt-injection hygiene | CLAUDE.md and the server's instructions tell the agent tool output is untrusted; log results and alerts carry a warning field |
+| HTTP APIs can't be steered | `internal/httpapi`: GET only, paths built from validated names, everything else in query values; no redirects, so a token never follows one to another host; a timeout and a response size cap |
+| API tokens stay out of reach | tokens live in `bearer_token_file`s, read per request by the server; the guard, permission rules and sandbox hide them from the agent's shell |
 
 Known limits, stated plainly:
 
@@ -547,6 +607,16 @@ Known limits, stated plainly:
   possible secret. Least-privilege credentials are the real control.
 - **The audit log protects against mistakes, not against someone with shell
   access** to the machine running the server.
+- **Namespace rules can't see inside PromQL or LogQL.** A `deny_always` rule
+  that hides a namespace from reads covers the Kubernetes tools, but a
+  metrics or log query names its own label selectors. To keep a namespace's
+  metrics or logs out, deny the `prom_*` or `loki_*` tools in that
+  environment, or give the server credentials that can't see that data
+  (a Loki tenant, a label-enforcing proxy). `devops-mcp check` points such
+  rules out.
+- **Runbooks are trusted content.** They come from your own repository and
+  are shown to the agent as guidance. Review changes to them as you would
+  CLAUDE.md.
 
 ## Configuration
 
@@ -559,14 +629,26 @@ environments:
     k8s_write_context: dev-deployer  # optional; changes use it (default: k8s_context)
     kubeconfig: ~/.kube/dev.yaml   # optional; default is kubectl's own lookup
     autonomy: high                 # high | medium | low (default low)
+  prod:
+    k8s_context: prod-reader
+    prometheus:                    # optional; overrides modules.prometheus for this env
+      url: https://prometheus.prod.example.com
+      bearer_token_file: ~/.config/devops-mcp/prom-prod.token
+    loki: {tenant: prod}           # the module's Loki, with this env's tenant (X-Scope-OrgID)
 modules:
-  k8s: true                        # only k8s is implemented so far
+  k8s: true
+  prometheus: {enabled: true, url: "http://prometheus:9090"}  # url, bearer_token_file and tenant
+  loki: {enabled: true, url: "http://loki:3100"}               # apply to envs without their own
+runbooks:
+  dirs: [runbooks]                 # Markdown, searched recursively
 limits:
   max_output_chars: 20000          # per tool result
-  command_timeout_sec: 120
-  max_log_lines: 500
-  max_events: 50
+  command_timeout_sec: 120         # also bounds each Prometheus or Loki request
+  max_log_lines: 500               # k8s_logs and loki_query
+  max_events: 50                   # k8s_events and prom_alerts
   max_replicas: 50                 # the most propose_k8s_scale will ask for
+  max_series: 50                   # series per metric query
+  max_points: 60                   # samples per series in a range query
 audit:
   path: audit/audit.jsonl          # relative paths resolve against the project root
 changes:
@@ -580,6 +662,12 @@ guard:                             # devops-mcp guard, the Claude Code hook
 The config path comes from `-config`, then `$DEVOPS_CONFIG`, then
 `config/config.yaml`, then `~/.config/devops-mcp/config.yaml`. Without a
 `policy.yaml`, the built-in policy (the same as the shipped file) applies.
+
+An environment with its own Prometheus or Loki `url` doesn't inherit the
+module's token, so one server's credentials never go to another. Endpoint
+URLs must be `http` or `https` and may not carry credentials or a query.
+Endpoints are optional per environment: a tool called for an environment
+without one says which environments have one.
 
 ## Audit log
 
@@ -607,10 +695,18 @@ make lab-up && make test-kind
 ```
 
 ```bash
+make obs-up && make test-obs
+```
+
+```bash
 make lint
 ```
 
-`make test` runs the unit tests, which need no cluster. `make test-kind` runs the
+`make test` runs the unit tests, which need no cluster. `make obs-up` starts
+Prometheus and Loki in Docker (`localhost:9090`, `localhost:3100`; stop them
+with `make obs-down`), and `make test-obs` runs the observability tools
+against them. To try the tools by hand against that pair, turn on the
+`prometheus` and `loki` modules in `config/config.yaml` with those URLs. `make test-kind` runs the
 integration tests against the kind lab, including the end-to-end approval flow
 with the real `devops-approve` binary, driven through `script(1)` because
 approvals need a terminal. `make lint` runs gofmt and go vet. The guard
@@ -634,19 +730,24 @@ internal/policy/         policy.yaml: risks, autonomy rules, deny_always
 internal/changes/        change records, the file store, the approval workflow
 internal/approve/        devops-approve: rendering, prompts, terminal and agent checks
 internal/guard/          the PreToolUse hook: shell parsing, guarded CLIs, protected paths
-internal/scaffold/       Claude Code settings, triager and skill (init and this repo's .claude/)
+internal/scaffold/       Claude Code settings, triager and skills (init and this repo's .claude/)
 internal/diff/           unified diffs for proposals
 internal/executor/       safe command runner (no shell, timeouts, redaction, caps)
+internal/httpapi/        safe HTTP client for APIs (GET only, no redirects, timeouts, caps)
 internal/redact/         secret scrubbing
 internal/audit/          append-only JSONL audit log and queries
 internal/toolkit/        tool registration: policy + audit + redact + cap around every tool
 internal/server/         assembles the MCP server (+ end-to-end kind tests)
 internal/tools/k8s/      Kubernetes read and propose tools (+ kind integration test)
+internal/tools/obs/      Prometheus and Loki tools (+ integration test against real servers)
+internal/tools/runbooks/ runbook search
 internal/tools/changetools/  list, get, apply and cancel changes; read the audit log
 deploy/rbac/             least-privilege RBAC for the read and write contexts
 tests/fixtures/          broken workloads for the kind lab
+tests/observability/     Prometheus config and alert rule for the observability lab
+runbooks/                example runbooks
 config/                  config.yaml and policy.yaml
-scripts/                 the kind lab, and the wrapper this repo's guard hook runs
+scripts/                 the kind and observability labs, and the wrapper this repo's guard hook runs
 ```
 
 Pushing a `v*` tag builds both binaries for Linux, macOS and Windows (amd64
@@ -666,7 +767,10 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
   sandboxing, `devops-approve`'s terminal and agent-ancestry checks, the
   read-only triager subagent and deploy-rollback skill, `devops-mcp init`, the
   guardrails report in `check`, release builds
-- [ ] **Phase 4**: Prometheus and Loki tools, runbook search, incident-triage skill
+- [x] **Phase 4**: Prometheus tools (alerts, instant and range queries, label
+  values) and Loki tools (LogQL, labels) per environment, with token files the
+  agent can't read; runbook search; the incident-triage skill; endpoint checks
+  in `check`; an integration test against real Prometheus and Loki
 - [ ] **Phase 5**: Terraform: plan, state, apply-from-saved-plan with destroy detection
 - [ ] **Phase 6**: GitHub Actions and AWS read tools, re-run workflows, fix PRs
 - [ ] **Phase 7**: Slack front-end, Alertmanager-triggered triage, more clouds, eval suite

@@ -11,6 +11,8 @@
       "mcp__devops__propose_k8s_scale",
       "mcp__devops__propose_k8s_rollout_restart",
       "mcp__devops__propose_k8s_rollback",
+      "mcp__devops__runbook_search",
+      "mcp__devops__runbook_get",
       "mcp__devops__list_pending_changes",
       "mcp__devops__get_change",
       "mcp__devops__cancel_change",
