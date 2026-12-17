@@ -89,7 +89,9 @@ and `make test-kind` in your own terminal.
    the preconditions it depends on. Register an `Applier` for its action:
    `Verify` re-reads the live state and returns `changes.Drift(...)` if anything
    the change depends on has moved; `Apply` makes the change, with an API-level
-   precondition where the CLI has one (like `--current-replicas`).
+   precondition where the CLI has one (like `--current-replicas`). Where the
+   tool can save the change itself (a Terraform plan), save it in the change
+   store, record its hash in the preconditions, and apply only that artifact.
 8. **Use the write context for everything a change does** (its reads, dry
    run, verify and apply), so read tools can run with read-only credentials.
    Update `deploy/rbac/deployer.yaml` when a change needs a new permission,
@@ -122,6 +124,10 @@ and `make test-kind` in your own terminal.
   path and query values. Behavior that depends on the real server goes in
   `internal/tools/obs/live_test.go` (`make obs-up && make test-obs`, and a CI
   job).
+- Terraform tools: the fake runner in `internal/tools/terraform` writes the
+  plan file and prints plan JSON the way `terraform show -json` does. What
+  depends on real Terraform behavior (stale plans, locking, init) goes in
+  `live_test.go`, which CI runs against both terraform and tofu (`make test-tf`).
 - The guard (`internal/guard`): add a case for every evasion you find, and
   for every everyday command it must keep allowing (false positives make
   people turn hooks off). Test evasions as unit cases, never by trying them

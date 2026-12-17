@@ -40,10 +40,14 @@ guardrails:
   tools (alerts, PromQL, LogQL) and a search over your team's Markdown
   runbooks, with an `incident-triage` skill that goes from a firing alert to
   an evidence-backed fix.
+- **Terraform from a saved plan.** The agent previews with `tf_plan`, and
+  `propose_tf_apply` records the saved plan as the change: what a person
+  approves is exactly what gets applied. Plans that destroy or replace
+  anything are flagged destructive and held to a stricter policy.
 
-> **Status: Phase 4 of 7: Kubernetes, approved changes, a hardened Claude
-> Code setup, and metrics, logs and runbooks.** Pre-1.0, so expect breaking
-> changes. See the [roadmap](#roadmap).
+> **Status: Phase 5 of 7: Kubernetes, approved changes, a hardened Claude
+> Code setup, metrics, logs and runbooks, and Terraform.** Pre-1.0, so expect
+> breaking changes. See the [roadmap](#roadmap).
 
 ```
  ┌──────────────┐  MCP (stdio)  ┌───────────────────────────────────────────────┐
@@ -472,6 +476,10 @@ itself. The real boundaries are:
   through a rollback: show that the rollout caused the problem, pick the
   revision, propose with a reason an approver can judge, wait for approval,
   apply, verify.
+- **`terraform-change`** (`.claude/skills/terraform-change/`) walks through a
+  Terraform change: read the state, preview with `tf_plan` (asking about
+  drift before undoing it), propose with a reason and a rollback plan, wait
+  for approval, apply the saved plan, and confirm a fresh plan is empty.
 
 ### Checking the setup
 
@@ -495,7 +503,8 @@ the exit code.
 Before that, `check` asks each environment's Prometheus and Loki for their
 version (a `WARN` when one doesn't answer), counts the runbooks, and notes any
 policy rule that hides a namespace from reads, since PromQL and LogQL can
-still see it.
+still see it. With the Terraform module on, it shows the binary it found and
+whether each root module exists and is initialized.
 
 ## Tools
 
@@ -547,6 +556,15 @@ alerts: [KubePodCrashLooping]
 
 `runbooks/` has examples for the lab's failures.
 
+Terraform (risk `read`; registered when `modules.terraform` is on and some
+environment has `terraform_dirs`):
+
+| Tool | Returns |
+|---|---|
+| `tf_state_list` | the resource addresses in a root module's state, optionally under a prefix |
+| `tf_state_show` | one resource's attributes (sensitive ones hidden by Terraform, the rest redacted) |
+| `tf_plan` | what applying would do: counts to add, change, replace and destroy, the addresses, what drifted outside Terraform, and the plan text. It changes nothing, records nothing and doesn't take the state lock |
+
 Change tools (risk `write`; each returns a `change_id`, a diff and the next step):
 
 | Tool | Proposes |
@@ -554,6 +572,41 @@ Change tools (risk `write`; each returns a `change_id`, a diff and the next step
 | `propose_k8s_scale` | a new replica count (0 is destructive), capped at `max_replicas`; warns about autoscalers and failing pods |
 | `propose_k8s_rollout_restart` | replacing a deployment's pods with identical ones; warns when that can't help (crash loops) or causes downtime (`Recreate`) |
 | `propose_k8s_rollback` | going back to a revision (default: the previous one); the diff is the pod template, so you see exactly which images and settings change |
+| `propose_tf_apply` | applying a Terraform root module: plans, saves the plan, and records it as the change with the plan text as its diff. Destroying or replacing anything raises the risk to `destructive` |
+
+### Terraform changes
+
+A Terraform change is its saved plan:
+
+1. `propose_tf_apply` runs `plan -out` into the change store, which only
+   devops-mcp and devops-approve may write (the guard and permission rules
+   keep the agent out), and records the plan's SHA-256 with the change.
+2. **Destroy detection**: if the plan deletes or replaces any resource, the
+   change is `destructive`. With the default policy that needs a person in
+   every environment and is refused outright where autonomy is `low`. The
+   warnings list what would be destroyed or replaced, and any drift the apply
+   would undo.
+3. `apply_change` checks the plan file's hash against the one approved, then
+   runs `apply <planfile>`: exactly the reviewed plan, never a fresh one. If
+   the state changed in between, Terraform refuses the stale plan and the
+   agent has to propose again. The plan file is deleted after the apply, and
+   leftover plans after a day, since plans can hold secrets.
+
+Root modules come only from the environment's `terraform_dirs`; the model
+picks one by name and never passes a path. Commands run with
+`TF_IN_AUTOMATION=1`, no prompts, the env's `aws_profile` as `AWS_PROFILE`,
+and `-chdir` set to the root module. A root module that isn't initialized
+gets `init -lockfile=readonly`, so the providers the repository pins can't
+change. `terraform.binary: tofu` switches to OpenTofu.
+
+Policy rules can name a root module: the change's target has kind
+`TerraformRoot` and the directory as its name, and `*` matches across `/`:
+
+```yaml
+deny_always:
+  - {tool: propose_tf_apply, resource_kind: TerraformRoot, name: "infra/shared/*",
+     reason: "shared infrastructure goes through the platform pipeline"}
+```
 
 Change management:
 
@@ -589,6 +642,8 @@ returns structured JSON along with a text copy of it.
 | Prompt-injection hygiene | CLAUDE.md and the server's instructions tell the agent tool output is untrusted; log results and alerts carry a warning field |
 | HTTP APIs can't be steered | `internal/httpapi`: GET only, paths built from validated names, everything else in query values; no redirects, so a token never follows one to another host; a timeout and a response size cap |
 | API tokens stay out of reach | tokens live in `bearer_token_file`s, read per request by the server; the guard, permission rules and sandbox hide them from the agent's shell |
+| A Terraform apply is the reviewed plan | the saved plan lives in the change store and its SHA-256 is part of the approved change; apply runs that file and nothing else, and Terraform refuses it if the state moved |
+| Destroys are visible and gated | a plan that deletes or replaces anything is `destructive`, listed in the warnings, and needs a person (or is refused) under the default policy |
 
 Known limits, stated plainly:
 
@@ -617,6 +672,16 @@ Known limits, stated plainly:
 - **Runbooks are trusted content.** They come from your own repository and
   are shown to the agent as guidance. Review changes to them as you would
   CLAUDE.md.
+- **A plan runs the configuration's code.** Planning a root module runs its
+  providers and data sources with the server's credentials, and the
+  configuration comes from the working tree, which the agent can edit. A
+  person approving a Terraform change should review the configuration change
+  as well as the plan, and the credentials the server plans with should be
+  no stronger than the changes it is allowed to make. `tf_plan` and
+  `propose_tf_apply` are policy-checked like every tool: deny them where
+  even planning is too much.
+- **Terraform has no undo.** A rollback means reverting the configuration and
+  applying again; destroyed or replaced resources come back empty.
 
 ## Configuration
 
@@ -635,12 +700,18 @@ environments:
       url: https://prometheus.prod.example.com
       bearer_token_file: ~/.config/devops-mcp/prom-prod.token
     loki: {tenant: prod}           # the module's Loki, with this env's tenant (X-Scope-OrgID)
+    terraform_dirs: [infra/envs/prod]  # root modules the Terraform tools may use
+    aws_profile: prod              # passed to Terraform as AWS_PROFILE
 modules:
   k8s: true
   prometheus: {enabled: true, url: "http://prometheus:9090"}  # url, bearer_token_file and tenant
   loki: {enabled: true, url: "http://loki:3100"}               # apply to envs without their own
+  terraform: true                  # with each env's terraform_dirs
 runbooks:
   dirs: [runbooks]                 # Markdown, searched recursively
+terraform:
+  binary: terraform                # or tofu
+  timeout_sec: 900                 # bounds each plan and apply
 limits:
   max_output_chars: 20000          # per tool result
   command_timeout_sec: 120         # also bounds each Prometheus or Loki request
@@ -699,6 +770,10 @@ make obs-up && make test-obs
 ```
 
 ```bash
+make test-tf
+```
+
+```bash
 make lint
 ```
 
@@ -706,7 +781,12 @@ make lint
 Prometheus and Loki in Docker (`localhost:9090`, `localhost:3100`; stop them
 with `make obs-down`), and `make test-obs` runs the observability tools
 against them. To try the tools by hand against that pair, turn on the
-`prometheus` and `loki` modules in `config/config.yaml` with those URLs. `make test-kind` runs the
+`prometheus` and `loki` modules in `config/config.yaml` with those URLs.
+`make test-tf` runs the Terraform tools against a real `terraform` (or
+`TF_BINARY=tofu make test-tf`) on `tests/terraform`, a root module of built-in
+`terraform_data` resources with local state: no cloud account needed. It
+covers a create, a destroy that waits for approval, and a stale plan being
+refused. `make test-kind` runs the
 integration tests against the kind lab, including the end-to-end approval flow
 with the real `devops-approve` binary, driven through `script(1)` because
 approvals need a terminal. `make lint` runs gofmt and go vet. The guard
@@ -741,10 +821,12 @@ internal/server/         assembles the MCP server (+ end-to-end kind tests)
 internal/tools/k8s/      Kubernetes read and propose tools (+ kind integration test)
 internal/tools/obs/      Prometheus and Loki tools (+ integration test against real servers)
 internal/tools/runbooks/ runbook search
+internal/tools/terraform/  Terraform state, plans and applies from saved plans (+ integration test)
 internal/tools/changetools/  list, get, apply and cancel changes; read the audit log
 deploy/rbac/             least-privilege RBAC for the read and write contexts
 tests/fixtures/          broken workloads for the kind lab
 tests/observability/     Prometheus config and alert rule for the observability lab
+tests/terraform/         the root module the Terraform integration test applies
 runbooks/                example runbooks
 config/                  config.yaml and policy.yaml
 scripts/                 the kind and observability labs, and the wrapper this repo's guard hook runs
@@ -771,7 +853,10 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
   values) and Loki tools (LogQL, labels) per environment, with token files the
   agent can't read; runbook search; the incident-triage skill; endpoint checks
   in `check`; an integration test against real Prometheus and Loki
-- [ ] **Phase 5**: Terraform: plan, state, apply-from-saved-plan with destroy detection
+- [x] **Phase 5**: Terraform and OpenTofu: state reads, plan previews with
+  drift, `propose_tf_apply` that applies exactly the approved saved plan,
+  destroy detection, root-module deny rules, the terraform-change skill, and
+  an integration test against real terraform and tofu
 - [ ] **Phase 6**: GitHub Actions and AWS read tools, re-run workflows, fix PRs
 - [ ] **Phase 7**: Slack front-end, Alertmanager-triggered triage, more clouds, eval suite
 

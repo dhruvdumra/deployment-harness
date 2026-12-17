@@ -33,6 +33,11 @@ to acknowledge reports within a few days.
   returning more than the configured caps
 - Making `runbook_get` open a file that isn't a runbook in a configured
   directory
+- Getting `apply_change` to apply a Terraform plan other than the saved plan
+  that was approved, a plan that destroys or replaces resources without the
+  change being `destructive`, or any Terraform command in a directory that
+  isn't one of the environment's `terraform_dirs`
+- Reading or writing a saved plan from the agent's shell or file tools
 
 ### The guard
 
@@ -60,8 +65,11 @@ agent variables and the terminal requirement apply.
 
 Also out of scope, for the same reason: data a PromQL or LogQL query can see
 although a `deny_always` rule hides its namespace from reads (namespace rules
-don't parse queries; deny the tools or scope their credentials), and content
-in your own runbooks, which is trusted like CLAUDE.md.
+don't parse queries; deny the tools or scope their credentials), content
+in your own runbooks, which is trusted like CLAUDE.md, and code a Terraform
+configuration runs when it is planned (providers, data sources, external
+programs): the configuration is part of what a person reviews, and the
+server's credentials bound what a plan can do.
 
 ## Supported versions
 
