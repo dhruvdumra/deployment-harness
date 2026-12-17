@@ -437,3 +437,20 @@ func TestPathologicalCommandsAreFast(t *testing.T) {
 		}
 	}
 }
+
+func TestObservabilityCLIs(t *testing.T) {
+	l := newLab(t, Options{})
+	runShellCases(t, l, []shellCase{
+		{`logcli query '{app="web"}'`, Deny, "infra-cli"},
+		{"logcli labels", Deny, "infra-cli"},
+		{"amtool silence add alertname=Crash", Deny, "infra-cli"},
+		{"amtool alert query", Deny, "infra-cli"},
+		{"promtool query instant http://prometheus:9090 up", Deny, "infra-cli"},
+		{"promtool tsdb dump data/", Deny, "infra-cli"},
+		{"promtool check rules alerts.yaml", Allow, ""},
+		{"promtool test rules tests.yaml", Allow, ""},
+		{"amtool check-config alertmanager.yml", Allow, ""},
+		{"logcli --version", Allow, ""},
+		{`bash -c "logcli query '{app=\"x\"}'"`, Deny, "infra-cli"},
+	})
+}

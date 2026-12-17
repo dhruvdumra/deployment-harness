@@ -10,14 +10,14 @@
 #   deny            refused
 #
 # Without this file the server uses the same rules, built in. Run
-# `devops-mcp -check` to see the effective policy for each environment.
+# `devops-mcp check` to see the effective policy for each environment.
 
 # Risk of each tool. Tools not listed keep their built-in risk (listed by
-# `devops-mcp -check`). This file can raise a tool's risk (for example, treat
+# `devops-mcp check`). This file can raise a tool's risk (for example, treat
 # rollout restarts as destructive) but never lower it below the built-in level.
 # Patterns may use * and ?.
 risk_levels:
-  read: [k8s_get_*, k8s_describe, k8s_logs, k8s_events, k8s_rollout_history]
+  read: [k8s_get_*, k8s_describe, k8s_logs, k8s_events, k8s_rollout_history, prom_*, loki_*, runbook_*]
   write: [propose_k8s_scale, propose_k8s_rollout_restart, propose_k8s_rollback]
   destructive: []   # scaling to 0 replicas is always treated as destructive
 
@@ -43,6 +43,9 @@ deny_always:
   # Examples:
   # - { env: prod, name: "payments-*", reason: "the payments team owns these" }
   # - { namespace: hr, risks: [read, write, destructive], reason: "contains PII" }
+  #   (a namespace rule can't see inside PromQL or LogQL: to hide a namespace
+  #   from metrics and logs too, deny those tools, or scope their credentials)
+  # - { env: prod, tool: "loki_*", risks: [read], reason: "prod logs hold PII" }
 
 # How long a proposed change stays valid. An expired change can't be approved
 # or applied; the agent has to propose it again against the current state.

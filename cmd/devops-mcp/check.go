@@ -12,9 +12,11 @@ import (
 
 	"github.com/dhruvdumra/deployment-harness/internal/config"
 	"github.com/dhruvdumra/deployment-harness/internal/executor"
+	"github.com/dhruvdumra/deployment-harness/internal/httpapi"
 	"github.com/dhruvdumra/deployment-harness/internal/policy"
 	"github.com/dhruvdumra/deployment-harness/internal/scaffold"
 	"github.com/dhruvdumra/deployment-harness/internal/server"
+	"github.com/dhruvdumra/deployment-harness/internal/tools/runbooks"
 )
 
 // runCheck prints a human-readable report and returns the exit code.
@@ -112,6 +114,7 @@ func runCheck(cfg *config.Config, srv *server.Server) int {
 			fmt.Printf("  %s (%s): %s\n", d, risks, d.Reason)
 		}
 	}
+	printObservability(cfg, srv)
 	printGuardrails()
 	if code != 0 {
 		fmt.Println("\nProblems found: fix the config or your kubeconfig, then run check again.")
@@ -166,4 +169,67 @@ func readSettingsFiles(paths []string) ([]scaffold.SettingsFile, []string) {
 		files = append(files, scaffold.SettingsFile{Path: p, Settings: o})
 	}
 	return files, notes
+}
+
+// printObservability shows each environment's Prometheus and Loki, whether
+// they answer, and the runbooks. Unreachable endpoints are warnings: the
+// rest of the server works without them.
+func printObservability(cfg *config.Config, srv *server.Server) {
+	var lines []string
+	client := &httpapi.Client{Timeout: 5 * time.Second, UserAgent: "devops-mcp/" + version}
+	probe := func(ep *config.Endpoint, path string) string {
+		if ep == nil {
+			return "-"
+		}
+		var info struct {
+			Data struct {
+				Version string `json:"version"`
+			} `json:"data"`
+			Version string `json:"version"` // Loki answers without the envelope
+		}
+		if err := client.GetJSON(context.Background(), ep, path, nil, &info); err != nil {
+			return ep.URL + "  WARN " + err.Error()
+		}
+		v := info.Data.Version
+		if v == "" {
+			v = info.Version
+		}
+		return ep.URL + "  ok " + v
+	}
+	for _, name := range cfg.EnvNames() {
+		prom, loki := cfg.PrometheusEndpoint(name), cfg.LokiEndpoint(name)
+		if prom == nil && loki == nil {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("  %s\n    prometheus  %s\n    loki        %s", name,
+			probe(prom, "api/v1/status/buildinfo"), probe(loki, "loki/api/v1/status/buildinfo")))
+	}
+	if len(lines) > 0 {
+		fmt.Println("\nmetrics and logs")
+		for _, l := range lines {
+			fmt.Println(l)
+		}
+		// A namespace hidden from reads by the policy is still visible to
+		// PromQL and LogQL, which aren't namespace-scoped.
+		for _, d := range srv.Policy.DenyAlways {
+			if d.Namespace != "" && d.Tool == "" && slices.Contains(d.Risks, policy.RiskRead) {
+				fmt.Printf("  note: %q hides namespace %s from reads, but PromQL and LogQL queries can still see it: "+
+					"deny the prom_* and loki_* tools there too, or scope their credentials\n", d.String(), d.Namespace)
+			}
+		}
+	}
+	if len(cfg.Runbooks.Dirs) > 0 {
+		var dirs []string
+		for _, d := range cfg.Runbooks.Dirs {
+			dirs = append(dirs, cfg.Resolve(d))
+		}
+		docs, notes, err := runbooks.Index(dirs)
+		fmt.Printf("\nrunbooks  %d in %s\n", len(docs), strings.Join(dirs, ", "))
+		if err != nil {
+			notes = append(notes, err.Error())
+		}
+		for _, n := range notes {
+			fmt.Printf("  WARN %s\n", n)
+		}
+	}
 }

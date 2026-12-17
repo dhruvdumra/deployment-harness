@@ -203,12 +203,6 @@ func initProject(o initOptions, env initEnv, out io.Writer) error {
 	for _, t := range srv.Tools {
 		tools = append(tools, scaffold.Tool{Name: t, Risk: srv.Risk(t)})
 	}
-	var kubeconfigs []string
-	for _, name := range cfg.EnvNames() {
-		if kc := cfg.Environments[name].Kubeconfig; kc != "" {
-			kubeconfigs = append(kubeconfigs, cfg.Resolve(kc))
-		}
-	}
 
 	// 3. .mcp.json
 	mcpPath := filepath.Join(project, ".mcp.json")
@@ -235,7 +229,7 @@ func initProject(o initOptions, env initEnv, out io.Writer) error {
 	changed, err := scaffold.Apply(settings, scaffold.Options{
 		ProjectDir: project, Home: env.home, Tools: tools,
 		HookCommand: env.executable, HookArgs: []string{"guard", "-config", cfgPath}, HookTimeout: 30,
-		ChangesDir: cfg.ChangesDir(), AuditPath: cfg.AuditPath(), Kubeconfigs: kubeconfigs,
+		ChangesDir: cfg.ChangesDir(), AuditPath: cfg.AuditPath(), CredentialFiles: cfg.CredentialFiles(),
 		Sandbox: o.sandbox,
 	})
 	if err != nil {

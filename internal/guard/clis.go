@@ -154,6 +154,14 @@ var builtinCLIs = []cli{
 	{name: "vault", verbs: []string{"read", "write", "delete", "list", "login", "logout", "kv", "secrets", "auth",
 		"policy", "token", "operator", "status", "lease", "audit", "server", "agent", "unwrap", "path-help", "print",
 		"namespace", "pki", "ssh", "transit", "version"}, allow: patterns()},
+	// Metrics and logs: their read tools go through the server, redacted
+	// and audited. amtool can also silence alerts.
+	{name: "promtool", verbs: []string{"check", "query", "debug", "push", "test", "tsdb", "promql"},
+		allow: patterns("check *", "test *", "promql format *")},
+	{name: "logcli", verbs: []string{"query", "instant-query", "labels", "series", "fmt", "stats", "volume",
+		"volume_range", "detected-fields"}, allow: patterns("fmt *")},
+	{name: "amtool", verbs: []string{"alert", "silence", "check-config", "cluster", "config", "template"},
+		allow: patterns("check-config *", "template render *")},
 }
 
 // clis is the effective table: the built-in tools plus the ones config.yaml

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/dhruvdumra/deployment-harness/internal/audit"
+	"github.com/dhruvdumra/deployment-harness/internal/config"
 )
 
 type hookRun struct {
@@ -148,5 +149,32 @@ func TestHookWithBrokenConfig(t *testing.T) {
 	}
 	if r := runHook(t, dir, "", bashEvent(dir, "vim config/config.yaml")); r.out.HookSpecificOutput.PermissionDecision == "deny" {
 		t.Errorf("fixing the config must stay possible: %+v", r)
+	}
+}
+
+func TestTokenFilesAreCredentials(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := config.Parse([]byte(`
+environments:
+  prod: {k8s_context: p, loki: {url: "http://loki:3100", bearer_token_file: tokens/loki-prod}}
+modules:
+  prometheus: {enabled: true, url: "http://prom:9090", bearer_token_file: tokens/prom}
+  loki: {enabled: true}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Root = dir
+	g, err := FromConfig(cfg, dir, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"cat tokens/prom", "cp tokens/loki-prod /tmp/x", "curl -H @tokens/prom http://prom:9090"} {
+		if v := g.Check(Call{Tool: "Bash", Input: map[string]any{"command": cmd}, Cwd: dir}); v.Decision != Deny {
+			t.Errorf("%q: %+v", cmd, v)
+		}
+	}
+	if v := g.Check(Call{Tool: "Read", Input: map[string]any{"file_path": filepath.Join(dir, "tokens", "prom")}, Cwd: dir}); v.Decision != Deny {
+		t.Errorf("Read of a token file: %+v", v)
 	}
 }
