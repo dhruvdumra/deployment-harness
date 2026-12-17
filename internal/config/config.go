@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -67,6 +68,80 @@ type Environment struct {
 	AWSProfile      string   `yaml:"aws_profile"`
 	TerraformDirs   []string `yaml:"terraform_dirs"`
 	Autonomy        Autonomy `yaml:"autonomy"`
+	// Prometheus and Loki override the module's URL for this environment.
+	Prometheus *Endpoint `yaml:"prometheus"`
+	Loki       *Endpoint `yaml:"loki"`
+}
+
+// Endpoint is an HTTP API the server reads from (Prometheus, Loki).
+type Endpoint struct {
+	// URL is the API's base, e.g. https://prometheus.example.com or
+	// http://loki:3100. Credentials never go in it: use BearerTokenFile.
+	URL string `yaml:"url"`
+	// BearerTokenFile holds a token sent as "Authorization: Bearer". The
+	// file is read on every call, so rotation needs no restart. Like a
+	// kubeconfig, it is hidden from the agent's shell.
+	BearerTokenFile string `yaml:"bearer_token_file"`
+	// Tenant is sent as X-Scope-OrgID (multi-tenant Loki and Mimir).
+	Tenant string `yaml:"tenant"`
+}
+
+// PrometheusEndpoint is where the environment's Prometheus is, or nil when
+// the module is off or no URL is configured for it.
+func (c *Config) PrometheusEndpoint(env string) *Endpoint {
+	return c.endpoint(c.Modules.Prometheus, c.Environments[env].Prometheus)
+}
+
+// LokiEndpoint is where the environment's Loki is, or nil.
+func (c *Config) LokiEndpoint(env string) *Endpoint {
+	return c.endpoint(c.Modules.Loki, c.Environments[env].Loki)
+}
+
+func (c *Config) endpoint(m ModuleHTTP, own *Endpoint) *Endpoint {
+	if !m.Enabled {
+		return nil
+	}
+	e := Endpoint{URL: m.URL, BearerTokenFile: m.BearerTokenFile, Tenant: m.Tenant}
+	if own != nil {
+		if own.URL != "" {
+			// Another server: the module's credentials don't carry over.
+			e = Endpoint{URL: own.URL}
+		}
+		if own.BearerTokenFile != "" {
+			e.BearerTokenFile = own.BearerTokenFile
+		}
+		if own.Tenant != "" {
+			e.Tenant = own.Tenant
+		}
+	}
+	if e.URL == "" {
+		return nil
+	}
+	e.BearerTokenFile = c.Resolve(e.BearerTokenFile)
+	return &e
+}
+
+// CredentialFiles are the files holding credentials the config points at:
+// kubeconfigs and API tokens. The agent's shell must not read them.
+func (c *Config) CredentialFiles() []string {
+	var out []string
+	add := func(p string) {
+		if p = c.Resolve(p); p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	add(c.Modules.Prometheus.BearerTokenFile)
+	add(c.Modules.Loki.BearerTokenFile)
+	for _, name := range c.EnvNames() {
+		e := c.Environments[name]
+		add(e.Kubeconfig)
+		for _, ep := range []*Endpoint{e.Prometheus, e.Loki} {
+			if ep != nil {
+				add(ep.BearerTokenFile)
+			}
+		}
+	}
+	return out
 }
 
 // WriteContext is the kubectl context changes run with.
@@ -83,13 +158,25 @@ type ModuleGitHub struct {
 	Repo    string `yaml:"repo"`
 }
 
-// ModuleHTTP configures an HTTP-backed module such as Prometheus or Loki (Phase 4).
+// ModuleHTTP configures an HTTP-backed module: Prometheus or Loki. URL,
+// BearerTokenFile and Tenant apply to every environment that doesn't set
+// its own endpoint.
 type ModuleHTTP struct {
-	Enabled bool   `yaml:"enabled"`
-	URL     string `yaml:"url"`
+	Enabled         bool   `yaml:"enabled"`
+	URL             string `yaml:"url"`
+	BearerTokenFile string `yaml:"bearer_token_file"`
+	Tenant          string `yaml:"tenant"`
 }
 
-// Modules toggles tool groups. Only K8s is implemented in Phase 1.
+// Runbooks configures the runbook search tools.
+type Runbooks struct {
+	// Dirs hold Markdown runbooks, searched recursively. Relative paths
+	// resolve against the project root.
+	Dirs []string `yaml:"dirs"`
+}
+
+// Modules toggles tool groups. Terraform, AWS and GitHub are parsed but not
+// implemented yet.
 type Modules struct {
 	K8s        bool         `yaml:"k8s"`
 	Terraform  bool         `yaml:"terraform"`
@@ -108,6 +195,10 @@ type Limits struct {
 	// MaxReplicas caps what propose_k8s_scale accepts, so a typo can't ask
 	// for thousands of pods.
 	MaxReplicas int `yaml:"max_replicas"`
+	// MaxSeries caps the time series a Prometheus or Loki metric query
+	// returns, and MaxPoints the samples kept per series in a range query.
+	MaxSeries int `yaml:"max_series"`
+	MaxPoints int `yaml:"max_points"`
 }
 
 // CommandTimeout returns the per-command timeout as a Duration.
@@ -146,6 +237,7 @@ type Config struct {
 	Audit        Audit                  `yaml:"audit"`
 	Changes      Changes                `yaml:"changes"`
 	Guard        Guard                  `yaml:"guard"`
+	Runbooks     Runbooks               `yaml:"runbooks"`
 	// PolicyFile is policy.yaml. When empty, policy.yaml next to this file is
 	// used if it exists, and the built-in policy otherwise.
 	PolicyFile string `yaml:"policy_file"`
@@ -167,6 +259,8 @@ func defaults() Config {
 			MaxLogLines:       500,
 			MaxEvents:         50,
 			MaxReplicas:       50,
+			MaxSeries:         50,
+			MaxPoints:         60,
 		},
 		Audit:   Audit{Path: "audit/audit.jsonl"},
 		Changes: Changes{Dir: "state/changes"},
@@ -232,6 +326,34 @@ func isDevopsConfig(path string) bool {
 	return ok
 }
 
+var tenantRE = regexp.MustCompile(`^[A-Za-z0-9!._*'()|-]{1,150}$`)
+
+// validEndpoint checks an endpoint's URL (http or https, no credentials, no
+// query) and tenant. An empty URL is fine: the endpoint inherits the
+// module's.
+func validEndpoint(key string, e Endpoint) []error {
+	var errs []error
+	if e.URL != "" {
+		u, err := url.Parse(e.URL)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("%s.url: %v", key, err))
+		case u.Scheme != "http" && u.Scheme != "https":
+			errs = append(errs, fmt.Errorf("%s.url: %q must start with http:// or https://", key, e.URL))
+		case u.Host == "":
+			errs = append(errs, fmt.Errorf("%s.url: %q has no host", key, e.URL))
+		case u.User != nil:
+			errs = append(errs, fmt.Errorf("%s.url: credentials don't belong in the URL; put a token in bearer_token_file", key))
+		case u.RawQuery != "" || u.Fragment != "":
+			errs = append(errs, fmt.Errorf("%s.url: %q must not have a query or fragment", key, e.URL))
+		}
+	}
+	if e.Tenant != "" && !tenantRE.MatchString(e.Tenant) {
+		errs = append(errs, fmt.Errorf("%s.tenant: %q is not a valid tenant ID", key, e.Tenant))
+	}
+	return errs
+}
+
 // Parse decodes and validates YAML config. Unknown keys are rejected so a typo
 // in a safety setting fails loudly instead of being ignored.
 func Parse(data []byte) (*Config, error) {
@@ -266,8 +388,27 @@ func (c *Config) validate() error {
 		default:
 			errs = append(errs, fmt.Errorf("environments.%s.autonomy: %q is not one of high, medium, low", name, env.Autonomy))
 		}
+		for key, ep := range map[string]*Endpoint{"prometheus": env.Prometheus, "loki": env.Loki} {
+			if ep != nil {
+				errs = append(errs, validEndpoint("environments."+name+"."+key, *ep)...)
+			}
+		}
+	}
+	for key, m := range map[string]ModuleHTTP{"prometheus": c.Modules.Prometheus, "loki": c.Modules.Loki} {
+		errs = append(errs, validEndpoint("modules."+key, Endpoint{URL: m.URL, BearerTokenFile: m.BearerTokenFile, Tenant: m.Tenant})...)
 	}
 	l := c.Limits
+	if l.MaxSeries <= 0 {
+		errs = append(errs, errors.New("limits.max_series must be > 0"))
+	}
+	if l.MaxPoints < 2 {
+		errs = append(errs, errors.New("limits.max_points must be >= 2"))
+	}
+	for _, d := range c.Runbooks.Dirs {
+		if strings.TrimSpace(d) == "" {
+			errs = append(errs, errors.New("runbooks.dirs: empty path"))
+		}
+	}
 	if l.MaxOutputChars <= 0 {
 		errs = append(errs, errors.New("limits.max_output_chars must be > 0"))
 	}

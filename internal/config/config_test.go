@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestDefaults(t *testing.T) {
 	if cfg.Environments["dev"].Autonomy != AutonomyLow {
 		t.Errorf("autonomy should default to the safest level, got %q", cfg.Environments["dev"].Autonomy)
 	}
-	want := Limits{MaxOutputChars: 20000, CommandTimeoutSec: 120, MaxLogLines: 500, MaxEvents: 50, MaxReplicas: 50}
+	want := Limits{MaxOutputChars: 20000, CommandTimeoutSec: 120, MaxLogLines: 500, MaxEvents: 50, MaxReplicas: 50, MaxSeries: 50, MaxPoints: 60}
 	if cfg.Limits != want || !cfg.Modules.K8s || cfg.Audit.Path != "audit/audit.jsonl" || cfg.Changes.Dir != "state/changes" {
 		t.Errorf("defaults: %+v %+v %+v %+v", cfg.Limits, cfg.Modules, cfg.Audit, cfg.Changes)
 	}
@@ -248,5 +249,84 @@ func TestGuardConfigValidation(t *testing.T) {
 	}
 	if _, err := Parse([]byte("environments: {dev: {k8s_context: x}}\nguard: {allow: [\"aws s3 ls *\"], block: [mycorp-deploy]}")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "harness.yaml")
+	body := `
+environments:
+  dev: {k8s_context: d}
+  prod:
+    k8s_context: p
+    prometheus: {url: "https://prom.prod.example.com", bearer_token_file: tokens/prom-prod}
+    loki: {tenant: prod}
+  staging:
+    k8s_context: s
+    loki: {url: "http://loki.staging:3100"}
+modules:
+  prometheus: {enabled: true, url: "http://prometheus:9090", bearer_token_file: tokens/prom}
+  loki: {enabled: true, url: "http://loki:3100", bearer_token_file: tokens/loki, tenant: shared}
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := func(name string) string { return filepath.Join(dir, "tokens", name) }
+	cases := []struct {
+		got, want *Endpoint
+	}{
+		// The module's endpoint, with its token and tenant.
+		{cfg.PrometheusEndpoint("dev"), &Endpoint{URL: "http://prometheus:9090", BearerTokenFile: tok("prom")}},
+		{cfg.LokiEndpoint("dev"), &Endpoint{URL: "http://loki:3100", BearerTokenFile: tok("loki"), Tenant: "shared"}},
+		// Its own server: the module's token doesn't follow.
+		{cfg.PrometheusEndpoint("prod"), &Endpoint{URL: "https://prom.prod.example.com", BearerTokenFile: tok("prom-prod")}},
+		{cfg.LokiEndpoint("staging"), &Endpoint{URL: "http://loki.staging:3100"}},
+		// Only a tenant: the module's server and token, its own tenant.
+		{cfg.LokiEndpoint("prod"), &Endpoint{URL: "http://loki:3100", BearerTokenFile: tok("loki"), Tenant: "prod"}},
+	}
+	for i, c := range cases {
+		if c.got == nil || *c.got != *c.want {
+			t.Errorf("case %d: got %+v, want %+v", i, c.got, c.want)
+		}
+	}
+	creds := cfg.CredentialFiles()
+	for _, want := range []string{tok("prom"), tok("loki"), tok("prom-prod")} {
+		if !slices.Contains(creds, want) {
+			t.Errorf("credential files %v lack %s", creds, want)
+		}
+	}
+
+	off, err := Parse([]byte("environments:\n  dev: {prometheus: {url: 'http://p:9090'}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.PrometheusEndpoint("dev") != nil {
+		t.Error("an endpoint must not be used while its module is off")
+	}
+}
+
+func TestRejectsBadEndpoints(t *testing.T) {
+	for _, bad := range []string{
+		"modules: {prometheus: {enabled: true, url: 'ftp://p'}}",
+		"modules: {prometheus: {enabled: true, url: 'http://user:pass@p:9090'}}",
+		"modules: {loki: {enabled: true, url: 'http://l:3100?x=1'}}",
+		"modules: {loki: {enabled: true, url: '/loki'}}",
+		"modules: {loki: {enabled: true, url: 'http://l', tenant: 'a b'}}",
+		"limits: {max_series: 0}",
+		"limits: {max_points: 1}",
+		"runbooks: {dirs: ['']}",
+	} {
+		if _, err := Parse([]byte("environments: {dev: {}}\n" + bad)); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+	if _, err := Parse([]byte("environments:\n  dev: {loki: {url: 'http://u:p@l'}}\n")); err == nil ||
+		!strings.Contains(err.Error(), "bearer_token_file") {
+		t.Errorf("credentials in an env's URL: %v", err)
 	}
 }
