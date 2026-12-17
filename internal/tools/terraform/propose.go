@@ -351,17 +351,16 @@ func (a applier) Apply(ctx context.Context, c *changes.Change) (string, error) {
 		}
 		return "", err
 	}
-	return lastLines(stripANSI(res.Stdout), 3), nil
+	return applySummary(stripANSI(res.Stdout)), nil
 }
 
-// lastLines keeps the end of Terraform's output ("Apply complete! Resources: ...").
-func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	var keep []string
-	for i := len(lines) - 1; i >= 0 && len(keep) < n; i-- {
-		if l := strings.TrimSpace(lines[i]); l != "" {
-			keep = append([]string{l}, keep...)
+// applySummary is Terraform's "Apply complete! Resources: ..." line. The
+// root module's outputs follow it and are left out of the change record.
+func applySummary(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "Apply complete!") {
+			return l
 		}
 	}
-	return strings.Join(keep, "\n")
+	return "Applied (Terraform printed no summary line)."
 }

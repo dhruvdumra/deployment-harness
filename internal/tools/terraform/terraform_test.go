@@ -81,7 +81,8 @@ func (f *fakeTF) Run(_ context.Context, argv []string, opts executor.Options) (*
 		if f.applyErr != "" {
 			res.ExitCode, res.Stderr = 1, f.applyErr
 		} else {
-			res.Stdout = "terraform_data.a: Creating...\n\nApply complete! Resources: 1 added, 1 changed, 0 destroyed.\n"
+			res.Stdout = "terraform_data.a: Creating...\n\nApply complete! Resources: 1 added, 1 changed, 0 destroyed.\n\n" +
+				"Outputs:\n\nendpoint = \"db.internal:5432\"\n"
 		}
 	case args[0] == "state" && args[1] == "list" && f.noState:
 		res.ExitCode, res.Stderr = 1, "No state file was found!\n\nState management commands require a state file."
@@ -276,7 +277,7 @@ func TestProposeAndApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Status != changes.StatusApplied || !strings.Contains(c.Result, "Apply complete!") {
+	if c.Status != changes.StatusApplied || c.Result != "Apply complete! Resources: 1 added, 1 changed, 0 destroyed." {
 		t.Errorf("applied %+v", c)
 	}
 	apply := l.tf.find("apply")
