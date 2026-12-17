@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -115,6 +116,7 @@ func runCheck(cfg *config.Config, srv *server.Server) int {
 		}
 	}
 	printObservability(cfg, srv)
+	printTerraform(cfg)
 	printGuardrails()
 	if code != 0 {
 		fmt.Println("\nProblems found: fix the config or your kubeconfig, then run check again.")
@@ -230,6 +232,34 @@ func printObservability(cfg *config.Config, srv *server.Server) {
 		}
 		for _, n := range notes {
 			fmt.Printf("  WARN %s\n", n)
+		}
+	}
+}
+
+// printTerraform shows each environment's Terraform root modules: whether
+// they exist and are initialized, and whether the binary is installed.
+func printTerraform(cfg *config.Config) {
+	if !cfg.Modules.Terraform {
+		return
+	}
+	bin := cfg.Terraform.Binary
+	path, err := exec.LookPath(bin)
+	fmt.Printf("\nterraform (%s)\n", bin)
+	if err != nil {
+		fmt.Printf("  WARN %s is not on PATH: the Terraform tools will fail\n", bin)
+	} else {
+		fmt.Printf("  binary  %s\n", path)
+	}
+	for _, name := range cfg.EnvNames() {
+		for _, d := range cfg.Environments[name].TerraformDirs {
+			abs := cfg.Resolve(d)
+			status := "ok"
+			if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
+				status = "WARN does not exist"
+			} else if _, err := os.Stat(filepath.Join(abs, ".terraform")); err != nil {
+				status = "not initialized yet (the first tool call runs init)"
+			}
+			fmt.Printf("  %-8s %s  %s\n", name, d, status)
 		}
 	}
 }

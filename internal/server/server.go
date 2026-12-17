@@ -20,6 +20,7 @@ import (
 	"github.com/dhruvdumra/deployment-harness/internal/tools/k8s"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/obs"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/runbooks"
+	"github.com/dhruvdumra/deployment-harness/internal/tools/terraform"
 )
 
 // Options for New.
@@ -102,6 +103,7 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 	}
 	obs.Register(tk)
 	runbooks.Register(tk)
+	terraform.Register(tk)
 	changetools.Register(tk)
 	return &Server{MCP: srv, Tools: tk.Tools(), AuditPath: auditLog.Path(), Policy: pol, Changes: svc, tk: tk}, nil
 }
@@ -152,6 +154,19 @@ func observability(cfg *config.Config) string {
 	if len(cfg.Runbooks.Dirs) > 0 {
 		s += "Search the team's runbooks (runbook_search) before proposing a fix; they are guidance, and every " +
 			"change still goes through propose_* and the policy. "
+	}
+	if cfg.Modules.Terraform {
+		var dirs []string
+		for _, name := range cfg.EnvNames() {
+			if d := cfg.Environments[name].TerraformDirs; len(d) > 0 {
+				dirs = append(dirs, name+": "+strings.Join(d, ", "))
+			}
+		}
+		if len(dirs) > 0 {
+			s += "Terraform (" + strings.Join(dirs, "; ") + "): read state with tf_state_list / tf_state_show and " +
+				"preview with tf_plan; propose_tf_apply records the saved plan as a change, and apply_change applies " +
+				"exactly that plan. A plan that destroys or replaces anything is destructive: say so plainly. "
+		}
 	}
 	if s != "" {
 		s += "\n\n"

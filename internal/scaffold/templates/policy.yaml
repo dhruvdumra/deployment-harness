@@ -17,9 +17,10 @@
 # rollout restarts as destructive) but never lower it below the built-in level.
 # Patterns may use * and ?.
 risk_levels:
-  read: [k8s_get_*, k8s_describe, k8s_logs, k8s_events, k8s_rollout_history, prom_*, loki_*, runbook_*]
-  write: [propose_k8s_scale, propose_k8s_rollout_restart, propose_k8s_rollback]
-  destructive: []   # scaling to 0 replicas is always treated as destructive
+  read: [k8s_get_*, k8s_describe, k8s_logs, k8s_events, k8s_rollout_history, prom_*, loki_*, runbook_*, tf_*]
+  write: [propose_k8s_scale, propose_k8s_rollout_restart, propose_k8s_rollback, propose_tf_apply]
+  destructive: []   # scaling to 0 replicas, and Terraform plans that destroy or replace
+                    # anything, are always treated as destructive
 
 rules:
   high:   { read: allow, write: allow,          destructive: needs_approval }
@@ -46,6 +47,8 @@ deny_always:
   #   (a namespace rule can't see inside PromQL or LogQL: to hide a namespace
   #   from metrics and logs too, deny those tools, or scope their credentials)
   # - { env: prod, tool: "loki_*", risks: [read], reason: "prod logs hold PII" }
+  # - { tool: propose_tf_apply, resource_kind: TerraformRoot, name: "infra/shared",
+  #     reason: "shared infrastructure is changed through the platform team's pipeline" }
 
 # How long a proposed change stays valid. An expired change can't be approved
 # or applied; the agent has to propose it again against the current state.

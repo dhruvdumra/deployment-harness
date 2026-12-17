@@ -21,9 +21,11 @@ func ProjectFiles(tools []Tool) map[string][]byte {
 	agent, _ := templates.ReadFile("templates/agents/triager.md")
 	rollback, _ := templates.ReadFile("templates/skills/deploy-rollback/SKILL.md")
 	triage, _ := templates.ReadFile("templates/skills/incident-triage/SKILL.md")
+	tfChange, _ := templates.ReadFile("templates/skills/terraform-change/SKILL.md")
 	return map[string][]byte{
-		".claude/agents/triager.md":               []byte(strings.Replace(string(agent), "{{TOOLS}}", strings.Join(ReadTools(tools), ", "), 1)),
-		".claude/skills/deploy-rollback/SKILL.md": rollback,
-		".claude/skills/incident-triage/SKILL.md": triage,
+		".claude/agents/triager.md":                []byte(strings.Replace(string(agent), "{{TOOLS}}", strings.Join(ReadTools(tools), ", "), 1)),
+		".claude/skills/deploy-rollback/SKILL.md":  rollback,
+		".claude/skills/incident-triage/SKILL.md":  triage,
+		".claude/skills/terraform-change/SKILL.md": tfChange,
 	}
 }
