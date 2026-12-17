@@ -168,6 +168,19 @@ type ModuleHTTP struct {
 	Tenant          string `yaml:"tenant"`
 }
 
+// Terraform configures the Terraform tools. Each environment lists its root
+// modules in terraform_dirs.
+type Terraform struct {
+	// Binary is terraform (default) or tofu.
+	Binary string `yaml:"binary"`
+	// TimeoutSec bounds a plan or an apply (default 900): they take longer
+	// than the other commands.
+	TimeoutSec float64 `yaml:"timeout_sec"`
+}
+
+// Timeout returns TimeoutSec as a Duration.
+func (t Terraform) Timeout() time.Duration { return time.Duration(t.TimeoutSec * float64(time.Second)) }
+
 // Runbooks configures the runbook search tools.
 type Runbooks struct {
 	// Dirs hold Markdown runbooks, searched recursively. Relative paths
@@ -238,6 +251,7 @@ type Config struct {
 	Changes      Changes                `yaml:"changes"`
 	Guard        Guard                  `yaml:"guard"`
 	Runbooks     Runbooks               `yaml:"runbooks"`
+	Terraform    Terraform              `yaml:"terraform"`
 	// PolicyFile is policy.yaml. When empty, policy.yaml next to this file is
 	// used if it exists, and the built-in policy otherwise.
 	PolicyFile string `yaml:"policy_file"`
@@ -262,8 +276,9 @@ func defaults() Config {
 			MaxSeries:         50,
 			MaxPoints:         60,
 		},
-		Audit:   Audit{Path: "audit/audit.jsonl"},
-		Changes: Changes{Dir: "state/changes"},
+		Terraform: Terraform{Binary: "terraform", TimeoutSec: 900},
+		Audit:     Audit{Path: "audit/audit.jsonl"},
+		Changes:   Changes{Dir: "state/changes"},
 	}
 }
 
@@ -403,6 +418,19 @@ func (c *Config) validate() error {
 	}
 	if l.MaxPoints < 2 {
 		errs = append(errs, errors.New("limits.max_points must be >= 2"))
+	}
+	if c.Terraform.Binary != "terraform" && c.Terraform.Binary != "tofu" {
+		errs = append(errs, fmt.Errorf("terraform.binary: %q is not terraform or tofu", c.Terraform.Binary))
+	}
+	if c.Terraform.TimeoutSec <= 0 {
+		errs = append(errs, errors.New("terraform.timeout_sec must be > 0"))
+	}
+	for _, name := range c.EnvNames() {
+		for _, d := range c.Environments[name].TerraformDirs {
+			if strings.TrimSpace(d) == "" || strings.HasPrefix(d, "-") {
+				errs = append(errs, fmt.Errorf("environments.%s.terraform_dirs: %q is not a directory", name, d))
+			}
+		}
 	}
 	for _, d := range c.Runbooks.Dirs {
 		if strings.TrimSpace(d) == "" {

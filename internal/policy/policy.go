@@ -145,12 +145,15 @@ func (d DenyRule) String() string {
 	return strings.Join(parts, ", ")
 }
 
-// glob reports whether value matches pattern; an empty pattern matches anything.
+// glob reports whether value matches pattern; an empty pattern matches
+// anything. * also matches across /, so a deny rule for "infra/*" covers
+// "infra/envs/prod": for a deny rule, matching more is the safe direction.
 func glob(pattern, value string) bool {
 	if pattern == "" {
 		return true
 	}
-	ok, _ := path.Match(pattern, value)
+	const sep = "\x1f" // stands in for / so path.Match's * can cross it
+	ok, _ := path.Match(strings.ReplaceAll(pattern, "/", sep), strings.ReplaceAll(value, "/", sep))
 	return ok
 }
 
@@ -302,14 +305,14 @@ func Parse(data []byte) (*Policy, error) {
 	return p, nil
 }
 
-var patternRE = regexp.MustCompile(`^[A-Za-z0-9_.*?-]+$`)
+var patternRE = regexp.MustCompile(`^[A-Za-z0-9_./*?-]+$`)
 
 func validPattern(field, p string) error {
 	if p == "" {
 		return nil
 	}
 	if !patternRE.MatchString(p) {
-		return fmt.Errorf("%s: invalid pattern %q (letters, digits, _ . - and the wildcards * ?)", field, p)
+		return fmt.Errorf("%s: invalid pattern %q (letters, digits, _ . - / and the wildcards * ?)", field, p)
 	}
 	if _, err := path.Match(p, ""); err != nil {
 		return fmt.Errorf("%s: invalid pattern %q: %v", field, p, err)
