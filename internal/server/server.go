@@ -18,6 +18,7 @@ import (
 	"github.com/dhruvdumra/deployment-harness/internal/toolkit"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/aws"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/changetools"
+	"github.com/dhruvdumra/deployment-harness/internal/tools/gcp"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/github"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/k8s"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/obs"
@@ -108,6 +109,7 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 	terraform.Register(tk)
 	github.Register(tk)
 	aws.Register(tk)
+	gcp.Register(tk)
 	changetools.Register(tk)
 	return &Server{MCP: srv, Tools: tk.Tools(), AuditPath: auditLog.Path(), Policy: pol, Changes: svc, tk: tk}, nil
 }
@@ -186,6 +188,9 @@ func observability(cfg *config.Config) string {
 	if cfg.Modules.AWS {
 		s += "AWS (environments with an aws_profile): aws_identity, aws_alarms, aws_ec2_instances and aws_logs read; " +
 			"never run the aws CLI in a shell. "
+	}
+	if cfg.Modules.GCP {
+		s += "Google Cloud (environments with a gcp_project): gcp_instances and gcp_logs read; never run gcloud in a shell. "
 	}
 	if s != "" {
 		s += "\n\n"
