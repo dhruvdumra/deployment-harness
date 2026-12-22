@@ -90,6 +90,27 @@ jobs:
         env:
           TF_BINARY: ${{ matrix.binary }}
 
+  github:
+    name: integration (github)
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: integration tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          umask 077
+          printf '%s' "$GH_TOKEN" > "$RUNNER_TEMP/gh.token"
+          GH_TOKEN_FILE="$RUNNER_TEMP/gh.token" make test-gh
+
   kind:
     name: integration (kind)
     runs-on: ubuntu-latest

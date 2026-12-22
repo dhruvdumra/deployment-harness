@@ -17,8 +17,8 @@
 # rollout restarts as destructive) but never lower it below the built-in level.
 # Patterns may use * and ?.
 risk_levels:
-  read: [k8s_get_*, k8s_describe, k8s_logs, k8s_events, k8s_rollout_history, prom_*, loki_*, runbook_*, tf_*]
-  write: [propose_k8s_scale, propose_k8s_rollout_restart, propose_k8s_rollback, propose_tf_apply]
+  read: [k8s_get_*, k8s_describe, k8s_logs, k8s_events, k8s_rollout_history, prom_*, loki_*, runbook_*, tf_*, gh_*, aws_*]
+  write: [propose_k8s_scale, propose_k8s_rollout_restart, propose_k8s_rollback, propose_tf_apply, propose_gh_rerun]
   destructive: []   # scaling to 0 replicas, and Terraform plans that destroy or replace
                     # anything, are always treated as destructive
 

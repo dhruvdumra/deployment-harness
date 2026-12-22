@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: all build install test test-race test-kind test-obs test-tf vet fmt fmt-check lint check lab-up lab-down obs-up obs-down clean
+.PHONY: all build install test test-race test-kind test-obs test-tf test-gh vet fmt fmt-check lint check lab-up lab-down obs-up obs-down clean
 
 all: lint test build
 
@@ -28,11 +28,15 @@ test-obs: ## Integration tests against Prometheus and Loki (run `make obs-up` fi
 test-tf: ## Integration tests against a real terraform (TF_BINARY=tofu for OpenTofu)
 	go test -tags terraform -count=1 -v ./internal/tools/terraform/
 
+test-gh: ## Integration tests against GitHub (GH_REPO=owner/name GH_TOKEN_FILE=path)
+	go test -tags github -count=1 -v ./internal/tools/github/
+
 vet:
 	go vet ./...
 	go vet -tags kind ./...
 	go vet -tags observability ./...
 	go vet -tags terraform ./...
+	go vet -tags github ./...
 
 fmt:
 	gofmt -w .
