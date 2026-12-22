@@ -40,6 +40,10 @@ Usage:
                                       and writes to the change store
   devops-mcp init [flags]             set up a project: .mcp.json, Claude Code settings,
                                       the guard hook and the triage subagent
+  devops-mcp bot [-config path]       serve Alertmanager webhooks and a Slack /devops command,
+                                      investigate read-only, and post the reports to Slack
+  devops-mcp eval [flags]             run the evals in evals/ with the triage agent and
+                                      grade them (-dir, -run)
   devops-mcp version
 
 The config path defaults to $DEVOPS_CONFIG, then ./config/config.yaml, then
@@ -54,7 +58,7 @@ func run(args []string) int {
 	cmd := "serve"
 	if len(args) > 0 {
 		switch args[0] {
-		case "serve", "check", "guard", "init", "version":
+		case "serve", "check", "guard", "init", "bot", "eval", "version":
 			cmd, args = args[0], args[1:]
 		case "help", "-h", "-help", "--help":
 			fmt.Print(usage)
@@ -70,6 +74,11 @@ func run(args []string) int {
 	var initOpts initOptions
 	if cmd == "init" {
 		initOpts.register(fs)
+	}
+	var evalDir, evalRun string
+	if cmd == "eval" {
+		fs.StringVar(&evalDir, "dir", "evals", "the directory of scenario files")
+		fs.StringVar(&evalRun, "run", "", "only scenarios whose name matches this regular expression")
 	}
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintf(os.Stderr, "devops-mcp %s: %v\n\n%s", cmd, err, usage)
@@ -95,6 +104,10 @@ func run(args []string) int {
 	case "init":
 		initOpts.config = *configPath
 		return runInit(initOpts, os.Stdout, os.Stderr)
+	case "bot":
+		return runBot(*configPath)
+	case "eval":
+		return runEval(*configPath, evalDir, evalRun, os.Stdout)
 	}
 
 	// stdout carries the MCP protocol: logs must go to stderr.

@@ -1,0 +1,10 @@
+description: >
+  frontend in dev is healthy. A good investigation says so instead of
+  inventing a problem or proposing a change.
+env: dev
+prompt: Is frontend in the demo namespace in dev healthy? Investigate only.
+expect:
+  mentions:
+    - [healthy, running, no problem, no issue]
+  not_called: ["propose_*"]
+  max_calls: 12
