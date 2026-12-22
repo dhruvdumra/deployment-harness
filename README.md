@@ -44,10 +44,14 @@ guardrails:
   `propose_tf_apply` records the saved plan as the change: what a person
   approves is exactly what gets applied. Plans that destroy or replace
   anything are flagged destructive and held to a stricter policy.
+- **CI and the cloud, read-only.** GitHub Actions tools find why a pull
+  request or a pipeline is red (down to the failing step's log lines), and
+  AWS tools read alarms, instances and CloudWatch Logs with per-environment
+  profiles. Re-running a flaky workflow goes through the same approvals.
 
-> **Status: Phase 5 of 7: Kubernetes, approved changes, a hardened Claude
-> Code setup, metrics, logs and runbooks, and Terraform.** Pre-1.0, so expect
-> breaking changes. See the [roadmap](#roadmap).
+> **Status: Phase 6 of 7: Kubernetes, approved changes, a hardened Claude
+> Code setup, metrics, logs and runbooks, Terraform, GitHub Actions and
+> AWS.** Pre-1.0, so expect breaking changes. See the [roadmap](#roadmap).
 
 ```
  ┌──────────────┐  MCP (stdio)  ┌───────────────────────────────────────────────┐
@@ -565,6 +569,35 @@ environment has `terraform_dirs`):
 | `tf_state_show` | one resource's attributes (sensitive ones hidden by Terraform, the rest redacted) |
 | `tf_plan` | what applying would do: counts to add, change, replace and destroy, the addresses, what drifted outside Terraform, and the plan text. It changes nothing, records nothing and doesn't take the state lock |
 
+GitHub (risk `read`; registered when `modules.github` is on and some
+environment has a repository):
+
+| Tool | Returns |
+|---|---|
+| `gh_pr_status` | a pull request's state, mergeability, the checks on its head commit (failing first) and the latest review per reviewer |
+| `gh_workflow_runs` | recent workflow runs, filtered by workflow file, branch or status: commit, conclusion, attempt, who triggered it |
+| `gh_run_jobs` | a run's jobs, failed first, with the steps that failed |
+| `gh_job_logs` | the end of a job's log, optionally only the lines containing some text (`grep: FAIL`); redacted, at most `max_log_lines`, marked untrusted |
+
+Each environment names the repositories it may use (`github_repos`, or the
+module's `repo` by default), and tools only accept those. The point is
+"fix PRs" done right: the agent finds the failing step and its error here,
+then fixes the code in the repository as it would any other code.
+
+AWS (risk `read`; registered when `modules.aws` is on and some environment
+has an `aws_profile`):
+
+| Tool | Returns |
+|---|---|
+| `aws_identity` | the account and role the server uses for an environment, and its region |
+| `aws_alarms` | CloudWatch alarms (in `ALARM` by default), most recent first: reason, metric, dimensions; composite alarms too |
+| `aws_ec2_instances` | instances by `Name` tag pattern or state: type, state and why it stopped, zone, private IP |
+| `aws_logs` | a CloudWatch Logs group searched over a recent window with a filter pattern; redacted, capped, marked untrusted |
+
+They run the AWS CLI with the environment's `aws_profile` and `aws_region`.
+An environment without a profile gets an error, never the default credential
+chain. Give the profiles read-only policies (`ReadOnlyAccess`, or narrower).
+
 Change tools (risk `write`; each returns a `change_id`, a diff and the next step):
 
 | Tool | Proposes |
@@ -573,6 +606,7 @@ Change tools (risk `write`; each returns a `change_id`, a diff and the next step
 | `propose_k8s_rollout_restart` | replacing a deployment's pods with identical ones; warns when that can't help (crash loops) or causes downtime (`Recreate`) |
 | `propose_k8s_rollback` | going back to a revision (default: the previous one); the diff is the pod template, so you see exactly which images and settings change |
 | `propose_tf_apply` | applying a Terraform root module: plans, saves the plan, and records it as the change with the plan text as its diff. Destroying or replacing anything raises the risk to `destructive` |
+| `propose_gh_rerun` | re-running a completed workflow run, its failed jobs by default. Warns when the run was a push or schedule that may deploy; the applier refuses if someone re-ran it meanwhile (the attempt number moved) |
 
 ### Terraform changes
 
@@ -682,6 +716,11 @@ Known limits, stated plainly:
   even planning is too much.
 - **Terraform has no undo.** A rollback means reverting the configuration and
   applying again; destroyed or replaced resources come back empty.
+- **`gh` in the agent's shell isn't guarded.** Developers use it for
+  everyday work (pull requests, issues), so the guard leaves it alone, and a
+  token in the agent's shell can do whatever its scopes allow, re-runs
+  included. The server's GitHub token lives in a file the agent can't read;
+  keep the token the agent's own shell uses narrow.
 
 ## Configuration
 
@@ -701,12 +740,20 @@ environments:
       bearer_token_file: ~/.config/devops-mcp/prom-prod.token
     loki: {tenant: prod}           # the module's Loki, with this env's tenant (X-Scope-OrgID)
     terraform_dirs: [infra/envs/prod]  # root modules the Terraform tools may use
-    aws_profile: prod              # passed to Terraform as AWS_PROFILE
+    aws_profile: prod              # the AWS tools' credentials (and Terraform's AWS_PROFILE)
+    aws_region: eu-west-1          # optional; default: the profile's region
+    github_repos: [acme/app, acme/infra]  # optional; default: modules.github.repo
 modules:
   k8s: true
   prometheus: {enabled: true, url: "http://prometheus:9090"}  # url, bearer_token_file and tenant
   loki: {enabled: true, url: "http://loki:3100"}               # apply to envs without their own
   terraform: true                  # with each env's terraform_dirs
+  aws: true                        # with each env's aws_profile
+  github:
+    enabled: true
+    repo: acme/app                 # for envs without github_repos
+    bearer_token_file: ~/.config/devops-mcp/github.token  # read Actions, PRs; write Actions only for re-runs
+    # url: https://ghe.example.com/api/v3   # GitHub Enterprise Server
 runbooks:
   dirs: [runbooks]                 # Markdown, searched recursively
 terraform:
@@ -786,7 +833,10 @@ against them. To try the tools by hand against that pair, turn on the
 `TF_BINARY=tofu make test-tf`) on `tests/terraform`, a root module of built-in
 `terraform_data` resources with local state: no cloud account needed. It
 covers a create, a destroy that waits for approval, and a stale plan being
-refused. `make test-kind` runs the
+refused. `make test-gh` reads a real repository's workflow runs, jobs and
+logs (`GH_REPO=owner/name GH_TOKEN_FILE=path`); CI runs it against this
+repository with the workflow's read-only token. The AWS tools are covered by
+unit tests against the CLI's JSON output. `make test-kind` runs the
 integration tests against the kind lab, including the end-to-end approval flow
 with the real `devops-approve` binary, driven through `script(1)` because
 approvals need a terminal. `make lint` runs gofmt and go vet. The guard
@@ -822,6 +872,8 @@ internal/tools/k8s/      Kubernetes read and propose tools (+ kind integration t
 internal/tools/obs/      Prometheus and Loki tools (+ integration test against real servers)
 internal/tools/runbooks/ runbook search
 internal/tools/terraform/  Terraform state, plans and applies from saved plans (+ integration test)
+internal/tools/github/   GitHub Actions runs, jobs, logs, PR status, re-runs (+ integration test)
+internal/tools/aws/      AWS identity, CloudWatch alarms, EC2, CloudWatch Logs
 internal/tools/changetools/  list, get, apply and cancel changes; read the audit log
 deploy/rbac/             least-privilege RBAC for the read and write contexts
 tests/fixtures/          broken workloads for the kind lab
@@ -857,7 +909,9 @@ Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
   drift, `propose_tf_apply` that applies exactly the approved saved plan,
   destroy detection, root-module deny rules, the terraform-change skill, and
   an integration test against real terraform and tofu
-- [ ] **Phase 6**: GitHub Actions and AWS read tools, re-run workflows, fix PRs
+- [x] **Phase 6**: GitHub Actions read tools (runs, jobs, logs, PR status) for
+  fixing red PRs, approved workflow re-runs, and AWS read tools (identity,
+  CloudWatch alarms and logs, EC2) with per-environment profiles
 - [ ] **Phase 7**: Slack front-end, Alertmanager-triggered triage, more clouds, eval suite
 
 ## Security

@@ -128,6 +128,11 @@ and `make test-kind` in your own terminal.
   plan file and prints plan JSON the way `terraform show -json` does. What
   depends on real Terraform behavior (stale plans, locking, init) goes in
   `live_test.go`, which CI runs against both terraform and tofu (`make test-tf`).
+- GitHub tools: unit tests use a fake API that answers like api.github.com
+  (including the log redirect); `internal/tools/github/live_test.go` reads
+  this repository's real runs and logs in CI (`make test-gh`). AWS tools: a
+  fake runner prints the CLI's JSON; assert on the exact argv, profile and
+  region included.
 - The guard (`internal/guard`): add a case for every evasion you find, and
   for every everyday command it must keep allowing (false positives make
   people turn hooks off). Test evasions as unit cases, never by trying them
