@@ -40,8 +40,10 @@ func TestDevScriptFallsBackToLastGoodBuild(t *testing.T) {
 		}
 	}
 	// Each source change gets a later mtime, so the script sees it as newer
-	// than the binary whatever the file system's timestamp resolution.
-	clock := time.Now()
+	// than the binary whatever the file system's timestamp resolution. The
+	// clock starts an hour ahead: a build can take longer than any small
+	// step on a slow runner, and the binary must never look newer.
+	clock := time.Now().Add(time.Hour)
 	touch := func(rel string) {
 		t.Helper()
 		clock = clock.Add(10 * time.Second)
