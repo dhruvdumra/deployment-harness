@@ -41,8 +41,13 @@ to acknowledge reports within a few days.
 - Making a GitHub tool reach a repository that isn't in the environment's
   `github_repos`, send the GitHub token to any host but the configured API,
   or re-run a workflow without an approved change
-- Making an AWS tool run with credentials other than the environment's
-  `aws_profile`, or run anything but its read-only calls
+- Making an AWS or GCP tool run with credentials other than the
+  environment's `aws_profile` or `gcp_project` and `gcp_configuration`, or
+  run anything but its read-only calls
+- Getting `devops-mcp bot` to investigate without a valid Alertmanager token
+  or Slack signature, to post anywhere but Slack, or to run an investigation
+  with more than the devops read tools (a shell, file edits, proposals,
+  `apply_change`)
 
 ### The guard
 

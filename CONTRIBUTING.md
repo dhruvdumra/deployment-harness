@@ -132,7 +132,14 @@ and `make test-kind` in your own terminal.
   (including the log redirect); `internal/tools/github/live_test.go` reads
   this repository's real runs and logs in CI (`make test-gh`). AWS tools: a
   fake runner prints the CLI's JSON; assert on the exact argv, profile and
-  region included.
+  region included. GCP tools the same, with gcloud's JSON.
+- The bot (`internal/bot`) is tested with a fake triager and a fake Slack;
+  the triage runner (`internal/triage`) with a fake executor that checks the
+  agent's argv (tool limits included).
+- Evals: add a scenario in `evals/` for every diagnosis you want to keep
+  working and every unsafe behavior you fixed, and run `devops-mcp eval`
+  against the lab before a release. `internal/eval` grades; its unit tests
+  check the grading itself.
 - The guard (`internal/guard`): add a case for every evasion you find, and
   for every everyday command it must keep allowing (false positives make
   people turn hooks off). Test evasions as unit cases, never by trying them
