@@ -36,3 +36,24 @@ func TestGitHubAndAWSTools(t *testing.T) {
 		}
 	}
 }
+
+func TestGCPTools(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("environments:\n  prod: {gcp_project: shop-prod-123}\nmodules: {gcp: true}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := server.New(cfg, server.Options{Runner: &fakeRunner{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"gcp_instances", "gcp_logs"} {
+		if !slices.Contains(srv.Tools, tool) || srv.Risk(tool) != policy.RiskRead {
+			t.Errorf("%s missing or not read", tool)
+		}
+	}
+}

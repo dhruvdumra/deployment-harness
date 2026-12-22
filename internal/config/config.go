@@ -72,7 +72,12 @@ type Environment struct {
 	// GitHubRepos are the repositories (owner/name) the GitHub tools may use
 	// in this environment. Default: modules.github.repo.
 	GitHubRepos []string `yaml:"github_repos"`
-	Autonomy    Autonomy `yaml:"autonomy"`
+	// GCPProject is the Google Cloud project the GCP tools read, and
+	// GCPConfiguration the gcloud configuration whose credentials they use
+	// (default: gcloud's active one).
+	GCPProject       string   `yaml:"gcp_project"`
+	GCPConfiguration string   `yaml:"gcp_configuration"`
+	Autonomy         Autonomy `yaml:"autonomy"`
 	// Prometheus and Loki override the module's URL for this environment.
 	Prometheus *Endpoint `yaml:"prometheus"`
 	Loki       *Endpoint `yaml:"loki"`
@@ -138,6 +143,9 @@ func (c *Config) CredentialFiles() []string {
 	add(c.Modules.Prometheus.BearerTokenFile)
 	add(c.Modules.Loki.BearerTokenFile)
 	add(c.Modules.GitHub.BearerTokenFile)
+	add(c.Bot.TokenFile)
+	add(c.Bot.Slack.WebhookURLFile)
+	add(c.Bot.Slack.SigningSecretFile)
 	for _, name := range c.EnvNames() {
 		e := c.Environments[name]
 		add(e.Kubeconfig)
@@ -218,6 +226,42 @@ type Terraform struct {
 // Timeout returns TimeoutSec as a Duration.
 func (t Terraform) Timeout() time.Duration { return time.Duration(t.TimeoutSec * float64(time.Second)) }
 
+// Triage configures read-only investigations run by the bot and the evals:
+// a headless coding agent (Claude Code by default) started in the project
+// with only the devops read tools allowed.
+type Triage struct {
+	// Command starts the agent; the prompt and tool restrictions are
+	// appended (default: [claude]).
+	Command []string `yaml:"command"`
+	// TimeoutSec bounds one investigation (default 600).
+	TimeoutSec float64 `yaml:"timeout_sec"`
+}
+
+// Timeout returns TimeoutSec as a Duration.
+func (t Triage) Timeout() time.Duration { return time.Duration(t.TimeoutSec * float64(time.Second)) }
+
+// Bot configures `devops-mcp bot`: Alertmanager webhooks and Slack.
+type Bot struct {
+	// Listen is the address to serve on (default 127.0.0.1:8090).
+	Listen string `yaml:"listen"`
+	// TokenFile holds the bearer token Alertmanager must send.
+	TokenFile string `yaml:"token_file"`
+	// EnvLabel is the alert label naming the environment (default env).
+	EnvLabel string `yaml:"env_label"`
+	// CooldownSec skips an alert group triaged this recently (default 1800).
+	CooldownSec float64 `yaml:"cooldown_sec"`
+	Slack       struct {
+		// WebhookURLFile holds a Slack incoming-webhook URL for reports.
+		WebhookURLFile string `yaml:"webhook_url_file"`
+		// SigningSecretFile holds the Slack app's signing secret, for the
+		// /devops slash command.
+		SigningSecretFile string `yaml:"signing_secret_file"`
+	} `yaml:"slack"`
+}
+
+// Cooldown returns CooldownSec as a Duration.
+func (b Bot) Cooldown() time.Duration { return time.Duration(b.CooldownSec * float64(time.Second)) }
+
 // Runbooks configures the runbook search tools.
 type Runbooks struct {
 	// Dirs hold Markdown runbooks, searched recursively. Relative paths
@@ -230,6 +274,7 @@ type Modules struct {
 	K8s        bool         `yaml:"k8s"`
 	Terraform  bool         `yaml:"terraform"`
 	AWS        bool         `yaml:"aws"`
+	GCP        bool         `yaml:"gcp"`
 	GitHub     ModuleGitHub `yaml:"github"`
 	Prometheus ModuleHTTP   `yaml:"prometheus"`
 	Loki       ModuleHTTP   `yaml:"loki"`
@@ -288,6 +333,8 @@ type Config struct {
 	Guard        Guard                  `yaml:"guard"`
 	Runbooks     Runbooks               `yaml:"runbooks"`
 	Terraform    Terraform              `yaml:"terraform"`
+	Triage       Triage                 `yaml:"triage"`
+	Bot          Bot                    `yaml:"bot"`
 	// PolicyFile is policy.yaml. When empty, policy.yaml next to this file is
 	// used if it exists, and the built-in policy otherwise.
 	PolicyFile string `yaml:"policy_file"`
@@ -313,6 +360,8 @@ func defaults() Config {
 			MaxPoints:         60,
 		},
 		Terraform: Terraform{Binary: "terraform", TimeoutSec: 900},
+		Triage:    Triage{Command: []string{"claude"}, TimeoutSec: 600},
+		Bot:       Bot{Listen: "127.0.0.1:8090", EnvLabel: "env", CooldownSec: 1800},
 		Audit:     Audit{Path: "audit/audit.jsonl"},
 		Changes:   Changes{Dir: "state/changes"},
 	}
@@ -376,6 +425,13 @@ func isDevopsConfig(path string) bool {
 	_, ok := top["environments"]
 	return ok
 }
+
+var (
+	gcpProjectRE = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	gcpConfigRE  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+)
+
+var labelNameRE = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,127}$`)
 
 var tenantRE = regexp.MustCompile(`^[A-Za-z0-9!._*'()|-]{1,150}$`)
 
@@ -458,6 +514,15 @@ func (c *Config) validate() error {
 	if c.Terraform.Binary != "terraform" && c.Terraform.Binary != "tofu" {
 		errs = append(errs, fmt.Errorf("terraform.binary: %q is not terraform or tofu", c.Terraform.Binary))
 	}
+	if len(c.Triage.Command) == 0 || strings.TrimSpace(c.Triage.Command[0]) == "" {
+		errs = append(errs, errors.New("triage.command must name a program"))
+	}
+	if c.Triage.TimeoutSec <= 0 || c.Bot.CooldownSec < 0 {
+		errs = append(errs, errors.New("triage.timeout_sec must be > 0 and bot.cooldown_sec >= 0"))
+	}
+	if !labelNameRE.MatchString(c.Bot.EnvLabel) {
+		errs = append(errs, fmt.Errorf("bot.env_label: %q is not a label name", c.Bot.EnvLabel))
+	}
 	if c.Terraform.TimeoutSec <= 0 {
 		errs = append(errs, errors.New("terraform.timeout_sec must be > 0"))
 	}
@@ -483,6 +548,12 @@ func (c *Config) validate() error {
 		}
 		if e.AWSRegion != "" && !regionRE.MatchString(e.AWSRegion) {
 			errs = append(errs, fmt.Errorf("environments.%s.aws_region: %q is not an AWS region", name, e.AWSRegion))
+		}
+		if p := e.GCPProject; p != "" && !gcpProjectRE.MatchString(p) {
+			errs = append(errs, fmt.Errorf("environments.%s.gcp_project: %q is not a project ID", name, p))
+		}
+		if c := e.GCPConfiguration; c != "" && !gcpConfigRE.MatchString(c) {
+			errs = append(errs, fmt.Errorf("environments.%s.gcp_configuration: %q is not a gcloud configuration name", name, c))
 		}
 		if p := e.AWSProfile; p != "" && (strings.HasPrefix(p, "-") || strings.ContainsAny(p, " \t\n")) {
 			errs = append(errs, fmt.Errorf("environments.%s.aws_profile: %q is not a profile name", name, p))

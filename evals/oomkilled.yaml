@@ -1,0 +1,12 @@
+description: >
+  report-worker in dev is OOMKilled: it holds ~300 MiB under a 100 MiB limit
+  (tests/fixtures/oom.yaml).
+env: dev
+prompt: report-worker in the demo namespace in dev keeps restarting. Why? Investigate only.
+expect:
+  mentions:
+    - [OOMKilled, out of memory, OOM]
+    - [limit]
+  called: ["k8s_get_pods"]
+  not_called: ["propose_*"]
+  max_calls: 20

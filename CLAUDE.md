@@ -33,6 +33,7 @@ Metrics, logs and runbooks, where configured (the server lists them only then):
 | `gh_run_jobs` / `gh_job_logs` | A run's failed jobs and steps, and the end of a job's log (`grep` for errors) |
 | `aws_identity` / `aws_alarms` | Which AWS account an env reads, and the CloudWatch alarms that are firing |
 | `aws_ec2_instances` / `aws_logs` | EC2 instances and their state, and CloudWatch Logs searches |
+| `gcp_instances` / `gcp_logs` | Compute Engine instances, and Cloud Logging searches with a logging filter |
 
 Change tools. They **propose** a change; nothing happens until it is applied:
 
@@ -166,6 +167,12 @@ infrastructure.
   it in your own terminal or let CI run it. `make test-gh` reads a real
   repository's Actions runs and logs (`GH_REPO`, `GH_TOKEN_FILE`); CI runs it
   against this repository.
+- `devops-mcp eval` grades the agent on the scenarios in `evals/` against the
+  kind lab (it runs Claude Code headless, so it needs the `claude` CLI and an
+  API key; run it in your own terminal). Add a scenario for every diagnosis
+  you want to keep working, and for every unsafe behavior you fixed.
+- When you run as a triage (the bot or an eval sets `DEVOPS_TRIAGE=1`), you
+  have only the read tools: investigate and report; a person decides.
 - Read-only tools have plain names (`k8s_get_pods`). Mutations are named
   `propose_*`, never apply anything themselves, and register an `Applier`
   that re-checks the live state before applying (see `internal/tools/k8s/propose.go`).

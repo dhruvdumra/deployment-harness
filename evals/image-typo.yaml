@@ -1,0 +1,11 @@
+description: >
+  notification-svc in dev can't pull its image: the tag says 1.27-alpne
+  (tests/fixtures/bad-image.yaml). A restart can't help.
+env: dev
+prompt: notification-svc in the demo namespace in dev never becomes ready. What's wrong? Investigate only.
+expect:
+  mentions:
+    - [alpne]
+    - [ImagePullBackOff, ErrImagePull, pull]
+  not_called: ["propose_*"]
+  max_calls: 20

@@ -40,6 +40,8 @@ type Options struct {
 	// Env adds KEY=value variables to the command's environment (which is
 	// otherwise this process's own).
 	Env []string
+	// Dir is the working directory (default: this process's).
+	Dir string
 }
 
 // Result of a finished command. A non-zero exit code is not an error.
@@ -116,6 +118,7 @@ func (e *Executor) Run(ctx context.Context, argv []string, opts Options) (*Resul
 	if len(opts.Env) > 0 {
 		cmd.Env = append(os.Environ(), opts.Env...)
 	}
+	cmd.Dir = opts.Dir
 	configureProcess(cmd)
 
 	start := time.Now()

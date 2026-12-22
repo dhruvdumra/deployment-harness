@@ -367,3 +367,25 @@ modules: {github: {enabled: true, repo: acme/app, bearer_token_file: /tokens/gh}
 		}
 	}
 }
+
+func TestTriageBotAndGCPConfig(t *testing.T) {
+	cfg, err := Parse([]byte("environments: {prod: {gcp_project: shop-prod-123, gcp_configuration: prod-ro}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Triage.Command[0] != "claude" || cfg.Triage.Timeout() != 600*time.Second || cfg.Bot.Listen != "127.0.0.1:8090" ||
+		cfg.Bot.EnvLabel != "env" || cfg.Bot.Cooldown() != 30*time.Minute {
+		t.Errorf("defaults %+v %+v", cfg.Triage, cfg.Bot)
+	}
+	for _, bad := range []string{
+		"environments: {dev: {gcp_project: Bad_Project}}",
+		"environments: {dev: {gcp_configuration: '--x'}}",
+		"environments: {dev: {}}\ntriage: {command: []}",
+		"environments: {dev: {}}\nbot: {env_label: 'a b'}",
+		"environments: {dev: {}}\nbot: {cooldown_sec: -1}",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+}
