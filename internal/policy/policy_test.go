@@ -266,3 +266,25 @@ func TestKindMatches(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobCrossesSlashes(t *testing.T) {
+	for _, c := range []struct {
+		pattern, value string
+		want           bool
+	}{
+		{"infra/*", "infra/envs/prod", true},
+		{"infra/prod", "infra/prod", true},
+		{"infra/prod", "infra/prod2", false},
+		{"*/prod", "infra/envs/prod", true},
+		{"infra/*", "other/prod", false},
+		{"web-*", "web-1", true},
+		{"", "anything/at/all", true},
+	} {
+		if got := glob(c.pattern, c.value); got != c.want {
+			t.Errorf("glob(%q, %q) = %v, want %v", c.pattern, c.value, got, c.want)
+		}
+	}
+	if _, err := Parse([]byte("deny_always:\n  - {tool: propose_tf_apply, name: \"infra/*\", reason: r}\n")); err != nil {
+		t.Errorf("a path pattern: %v", err)
+	}
+}

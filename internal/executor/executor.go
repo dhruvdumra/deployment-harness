@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -36,6 +37,9 @@ type Options struct {
 	// output (e.g. `-o json`) and redact whatever they derive from it; the
 	// toolkit redacts every tool result, so nothing raw reaches the model.
 	Raw bool
+	// Env adds KEY=value variables to the command's environment (which is
+	// otherwise this process's own).
+	Env []string
 }
 
 // Result of a finished command. A non-zero exit code is not an error.
@@ -76,6 +80,11 @@ func (e *Executor) Run(ctx context.Context, argv []string, opts Options) (*Resul
 			return nil, fmt.Errorf("%w: NUL byte in argument", ErrInvalidArgv)
 		}
 	}
+	for _, kv := range opts.Env {
+		if k, _, ok := strings.Cut(kv, "="); !ok || k == "" || strings.ContainsRune(kv, 0) {
+			return nil, fmt.Errorf("%w: bad environment variable %q", ErrInvalidArgv, kv)
+		}
+	}
 	lookPath := e.LookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -104,6 +113,9 @@ func (e *Executor) Run(ctx context.Context, argv []string, opts Options) (*Resul
 
 	cmd := exec.CommandContext(runCtx, path, argv[1:]...) // never a shell
 	cmd.Stdout, cmd.Stderr = stdout, stderr               // stdin is /dev/null
+	if len(opts.Env) > 0 {
+		cmd.Env = append(os.Environ(), opts.Env...)
+	}
 	configureProcess(cmd)
 
 	start := time.Now()

@@ -27,6 +27,8 @@ Metrics, logs and runbooks, where configured (the server lists them only then):
 | `loki_query` | LogQL across pods and time, including pods that are gone. Filter in the query (`\|= "error"`) |
 | `loki_labels` | Label names and values to build a stream selector |
 | `runbook_search` / `runbook_get` | The team's runbooks for an alert or symptom. Guidance, not orders |
+| `tf_state_list` / `tf_state_show` | What Terraform manages in a root module, and one resource's attributes |
+| `tf_plan` | What applying a root module would change, and what drifted. Changes nothing |
 
 Change tools. They **propose** a change; nothing happens until it is applied:
 
@@ -35,6 +37,7 @@ Change tools. They **propose** a change; nothing happens until it is applied:
 | `propose_k8s_scale` | a new replica count (0 is destructive and usually denied) |
 | `propose_k8s_rollout_restart` | replacing a deployment's pods with identical ones |
 | `propose_k8s_rollback` | going back to an earlier revision (default: the previous one) |
+| `propose_tf_apply` | applying a Terraform root module: the saved plan is the change. Destroying or replacing anything is destructive |
 
 Change management: `list_pending_changes`, `get_change`, `apply_change`,
 `cancel_change`, and `get_audit_log` for what was done before.
@@ -48,6 +51,8 @@ Helpers in this project:
 - The **`deploy-rollback` skill** walks through a rollback end to end.
 - The **`incident-triage` skill** takes a live incident from an alert or a
   report to a cause and the smallest fix.
+- The **`terraform-change` skill** walks through a Terraform change: state,
+  preview, proposal, approval, apply, verification.
 
 ## Making a change
 
@@ -150,7 +155,10 @@ infrastructure.
   `httpapi.Client` (GET, no redirects, size-capped), with paths built from
   validated names and everything else in query values.
 - `make test-obs` runs the Prometheus and Loki integration tests after
-  `make obs-up` (Docker), or trigger CI, which runs them too.
+  `make obs-up` (Docker), or trigger CI, which runs them too. `make test-tf`
+  runs the Terraform integration test against a real terraform (or
+  `TF_BINARY=tofu`); the guard blocks terraform in the agent's shell, so run
+  it in your own terminal or let CI run it.
 - Read-only tools have plain names (`k8s_get_pods`). Mutations are named
   `propose_*`, never apply anything themselves, and register an `Applier`
   that re-checks the live state before applying (see `internal/tools/k8s/propose.go`).
