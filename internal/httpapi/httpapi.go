@@ -14,6 +14,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,12 +86,60 @@ func (c *Client) GetJSON(ctx context.Context, ep *config.Endpoint, path string, 
 
 // Get requests path with query and returns the body of a 2xx response.
 func (c *Client) Get(ctx context.Context, ep *config.Endpoint, path string, query url.Values) ([]byte, error) {
+	body, _, err := c.do(ctx, http.MethodGet, ep, path, query, nil, false)
+	return body, err
+}
+
+// Post sends body as JSON to path and returns the response body. Only
+// appliers use it, to carry out an approved change; tools only read.
+func (c *Client) Post(ctx context.Context, ep *config.Endpoint, path string, body any) ([]byte, error) {
+	data := []byte("{}")
+	if body != nil {
+		var err error
+		if data, err = json.Marshal(body); err != nil {
+			return nil, err
+		}
+	}
+	out, _, err := c.do(ctx, http.MethodPost, ep, path, nil, data, false)
+	return out, err
+}
+
+// GetRedirected requests path, which answers with a redirect to a
+// pre-signed download (GitHub's logs do), and fetches that download. The
+// redirect is followed once, only to https on one of allowedHosts (a host
+// or a ".suffix"), and without the endpoint's token or tenant: the signed
+// URL carries its own authorization.
+func (c *Client) GetRedirected(ctx context.Context, ep *config.Endpoint, path string, query url.Values, allowedHosts []string) ([]byte, error) {
+	body, loc, err := c.do(ctx, http.MethodGet, ep, path, query, nil, true)
+	if err != nil || loc == nil {
+		return body, err
+	}
+	if loc.Scheme != "https" || !hostAllowed(loc.Hostname(), allowedHosts) {
+		return nil, fmt.Errorf("refusing to follow a redirect to %s", loc.Redacted())
+	}
+	plain := &config.Endpoint{URL: (&url.URL{Scheme: loc.Scheme, Host: loc.Host}).String()}
+	out, _, err := c.do(ctx, http.MethodGet, plain, loc.EscapedPath(), loc.Query(), nil, false)
+	return out, err
+}
+
+func hostAllowed(host string, allowed []string) bool {
+	for _, a := range allowed {
+		if host == a || strings.HasPrefix(a, ".") && strings.HasSuffix(host, a) {
+			return true
+		}
+	}
+	return false
+}
+
+// do makes one request. With redirect set, a 3xx answer returns its
+// Location instead of an error.
+func (c *Client) do(ctx context.Context, method string, ep *config.Endpoint, path string, query url.Values, payload []byte, redirect bool) ([]byte, *url.URL, error) {
 	if ep == nil || ep.URL == "" {
-		return nil, errors.New("no endpoint configured")
+		return nil, nil, errors.New("no endpoint configured")
 	}
 	base, err := url.Parse(ep.URL)
 	if err != nil {
-		return nil, fmt.Errorf("endpoint URL: %w", err)
+		return nil, nil, fmt.Errorf("endpoint URL: %w", err)
 	}
 	u := base.JoinPath(path)
 	u.RawQuery = query.Encode()
@@ -101,11 +150,18 @@ func (c *Client) Get(ctx context.Context, ep *config.Endpoint, path string, quer
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	var reqBody io.Reader
+	if payload != nil {
+		reqBody = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), reqBody)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	}
@@ -115,36 +171,49 @@ func (c *Client) Get(ctx context.Context, ep *config.Endpoint, path string, quer
 	if ep.BearerTokenFile != "" {
 		tok, err := os.ReadFile(ep.BearerTokenFile)
 		if err != nil {
-			return nil, fmt.Errorf("reading the bearer token file: %w", err)
+			return nil, nil, fmt.Errorf("reading the bearer token file: %w", err)
 		}
 		if t := strings.TrimSpace(string(tok)); t != "" {
 			req.Header.Set("Authorization", "Bearer "+t)
 		}
 	}
 
-	resp, err := c.httpClient().Do(req)
+	hc := c.httpClient()
+	if redirect {
+		noFollow := *hc
+		noFollow.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		hc = &noFollow
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%s did not answer within %s", base.Host, timeout)
+			return nil, nil, fmt.Errorf("%s did not answer within %s", base.Host, timeout)
 		}
-		return nil, fmt.Errorf("requesting %s: %w", u.Redacted(), unwrapURLError(err))
+		return nil, nil, fmt.Errorf("requesting %s: %w", u.Redacted(), unwrapURLError(err))
 	}
 	defer resp.Body.Close()
+	if redirect && resp.StatusCode >= 300 && resp.StatusCode <= 399 {
+		loc, err := resp.Location()
+		if err != nil {
+			return nil, nil, fmt.Errorf("a redirect without a usable Location: %w", err)
+		}
+		return nil, loc, nil
+	}
 	max := c.MaxBytes
 	if max <= 0 {
 		max = DefaultMaxBytes
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	if err != nil {
-		return nil, fmt.Errorf("reading the response: %w", err)
+		return nil, nil, fmt.Errorf("reading the response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, &Error{Status: resp.StatusCode, Message: apiMessage(body)}
+		return nil, nil, &Error{Status: resp.StatusCode, Message: apiMessage(body)}
 	}
 	if int64(len(body)) > max {
-		return nil, fmt.Errorf("%w (over %d MB): narrow the query (a shorter time range, more specific labels, a lower limit)", ErrTooLarge, max>>20)
+		return nil, nil, fmt.Errorf("%w (over %d MB): narrow the query (a shorter time range, more specific labels, a lower limit)", ErrTooLarge, max>>20)
 	}
-	return body, nil
+	return body, nil, nil
 }
 
 // unwrapURLError drops net/url's "Get <url>:" prefix: the URL is already in

@@ -16,7 +16,9 @@ import (
 	"github.com/dhruvdumra/deployment-harness/internal/httpapi"
 	"github.com/dhruvdumra/deployment-harness/internal/policy"
 	"github.com/dhruvdumra/deployment-harness/internal/toolkit"
+	"github.com/dhruvdumra/deployment-harness/internal/tools/aws"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/changetools"
+	"github.com/dhruvdumra/deployment-harness/internal/tools/github"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/k8s"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/obs"
 	"github.com/dhruvdumra/deployment-harness/internal/tools/runbooks"
@@ -104,6 +106,8 @@ func New(cfg *config.Config, opts Options) (*Server, error) {
 	obs.Register(tk)
 	runbooks.Register(tk)
 	terraform.Register(tk)
+	github.Register(tk)
+	aws.Register(tk)
 	changetools.Register(tk)
 	return &Server{MCP: srv, Tools: tk.Tools(), AuditPath: auditLog.Path(), Policy: pol, Changes: svc, tk: tk}, nil
 }
@@ -167,6 +171,21 @@ func observability(cfg *config.Config) string {
 				"preview with tf_plan; propose_tf_apply records the saved plan as a change, and apply_change applies " +
 				"exactly that plan. A plan that destroys or replaces anything is destructive: say so plainly. "
 		}
+	}
+	var repos []string
+	for _, name := range cfg.EnvNames() {
+		if r := cfg.GitHubRepos(name); len(r) > 0 {
+			repos = append(repos, name+": "+strings.Join(r, ", "))
+		}
+	}
+	if len(repos) > 0 {
+		s += "GitHub (" + strings.Join(repos, "; ") + "): find why CI or a pull request is red with gh_pr_status, " +
+			"gh_workflow_runs, gh_run_jobs and gh_job_logs; fix the code itself in the repository. propose_gh_rerun is " +
+			"for flaky failures and outages only. "
+	}
+	if cfg.Modules.AWS {
+		s += "AWS (environments with an aws_profile): aws_identity, aws_alarms, aws_ec2_instances and aws_logs read; " +
+			"never run the aws CLI in a shell. "
 	}
 	if s != "" {
 		s += "\n\n"

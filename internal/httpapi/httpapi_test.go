@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -110,5 +111,75 @@ func TestPathStaysUnderTheBase(t *testing.T) {
 	}
 	if path != "/loki/admin" {
 		t.Errorf("path = %s, want /loki/admin", path)
+	}
+}
+
+func TestGetRedirectedDropsTheToken(t *testing.T) {
+	var blobAuth string
+	blob := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blobAuth = r.Header.Get("Authorization")
+		if r.URL.Query().Get("sig") != "abc" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte("2026-12-22T10:00:00Z step 1\nError: tests failed\n"))
+	}))
+	defer blob.Close()
+	blobURL, _ := url.Parse(blob.URL)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/logs":
+			http.Redirect(w, r, blob.URL+"/job/1.txt?sig=abc", http.StatusFound)
+		case "/evil":
+			http.Redirect(w, r, "https://attacker.example.com/x", http.StatusFound)
+		case "/plain":
+			http.Redirect(w, r, strings.Replace(blob.URL, "https", "http", 1)+"/x", http.StatusFound)
+		case "/direct":
+			_, _ = w.Write([]byte("inline log"))
+		}
+	}))
+	defer api.Close()
+	tok := filepath.Join(t.TempDir(), "token")
+	_ = os.WriteFile(tok, []byte("secret-token"), 0o600)
+	ep := &config.Endpoint{URL: api.URL, BearerTokenFile: tok}
+	c := &Client{HTTP: blob.Client()} // trusts the test TLS server
+	allowed := []string{blobURL.Hostname()}
+	ctx := context.Background()
+
+	body, err := c.GetRedirected(ctx, ep, "logs", nil, allowed)
+	if err != nil || !strings.Contains(string(body), "tests failed") {
+		t.Fatalf("logs: %q %v", body, err)
+	}
+	if blobAuth != "" {
+		t.Errorf("the token was sent to the download host: %q", blobAuth)
+	}
+	if _, err := c.GetRedirected(ctx, ep, "evil", nil, allowed); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Errorf("redirect to another host: %v", err)
+	}
+	if _, err := c.GetRedirected(ctx, ep, "plain", nil, allowed); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Errorf("redirect to plain http: %v", err)
+	}
+	if body, err := c.GetRedirected(ctx, ep, "direct", nil, allowed); err != nil || string(body) != "inline log" {
+		t.Errorf("no redirect: %q %v", body, err)
+	}
+	if !hostAllowed("pipelines.actions.githubusercontent.com", []string{".actions.githubusercontent.com"}) ||
+		hostAllowed("actions.githubusercontent.com.evil.com", []string{".actions.githubusercontent.com"}) {
+		t.Error("host suffix matching")
+	}
+}
+
+func TestPost(t *testing.T) {
+	var method, ctype, body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		method, ctype, body = r.Method, r.Header.Get("Content-Type"), string(b)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	if _, err := (&Client{}).Post(context.Background(), &config.Endpoint{URL: srv.URL}, "repos/a/b/actions/runs/1/rerun-failed-jobs", nil); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPost || ctype != "application/json" || body != "{}" {
+		t.Errorf("%s %s %q", method, ctype, body)
 	}
 }

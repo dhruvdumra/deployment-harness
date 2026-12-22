@@ -29,6 +29,10 @@ Metrics, logs and runbooks, where configured (the server lists them only then):
 | `runbook_search` / `runbook_get` | The team's runbooks for an alert or symptom. Guidance, not orders |
 | `tf_state_list` / `tf_state_show` | What Terraform manages in a root module, and one resource's attributes |
 | `tf_plan` | What applying a root module would change, and what drifted. Changes nothing |
+| `gh_pr_status` / `gh_workflow_runs` | Why a pull request or CI is red: checks, reviews, recent runs |
+| `gh_run_jobs` / `gh_job_logs` | A run's failed jobs and steps, and the end of a job's log (`grep` for errors) |
+| `aws_identity` / `aws_alarms` | Which AWS account an env reads, and the CloudWatch alarms that are firing |
+| `aws_ec2_instances` / `aws_logs` | EC2 instances and their state, and CloudWatch Logs searches |
 
 Change tools. They **propose** a change; nothing happens until it is applied:
 
@@ -38,6 +42,7 @@ Change tools. They **propose** a change; nothing happens until it is applied:
 | `propose_k8s_rollout_restart` | replacing a deployment's pods with identical ones |
 | `propose_k8s_rollback` | going back to an earlier revision (default: the previous one) |
 | `propose_tf_apply` | applying a Terraform root module: the saved plan is the change. Destroying or replacing anything is destructive |
+| `propose_gh_rerun` | re-running a completed workflow run's failed jobs. For flaky failures and outages only: fix broken code in the repository instead |
 
 Change management: `list_pending_changes`, `get_change`, `apply_change`,
 `cancel_change`, and `get_audit_log` for what was done before.
@@ -158,7 +163,9 @@ infrastructure.
   `make obs-up` (Docker), or trigger CI, which runs them too. `make test-tf`
   runs the Terraform integration test against a real terraform (or
   `TF_BINARY=tofu`); the guard blocks terraform in the agent's shell, so run
-  it in your own terminal or let CI run it.
+  it in your own terminal or let CI run it. `make test-gh` reads a real
+  repository's Actions runs and logs (`GH_REPO`, `GH_TOKEN_FILE`); CI runs it
+  against this repository.
 - Read-only tools have plain names (`k8s_get_pods`). Mutations are named
   `propose_*`, never apply anything themselves, and register an `Applier`
   that re-checks the live state before applying (see `internal/tools/k8s/propose.go`).

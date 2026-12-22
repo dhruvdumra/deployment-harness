@@ -330,3 +330,40 @@ func TestRejectsBadEndpoints(t *testing.T) {
 		t.Errorf("credentials in an env's URL: %v", err)
 	}
 }
+
+func TestGitHubAndAWSConfig(t *testing.T) {
+	cfg, err := Parse([]byte(`
+environments:
+  dev:  {aws_profile: dev-ro, aws_region: eu-west-1}
+  prod: {github_repos: [acme/infra, acme/app]}
+modules: {github: {enabled: true, repo: acme/app, bearer_token_file: /tokens/gh}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.GitHubRepos("dev"); !slices.Equal(got, []string{"acme/app"}) {
+		t.Errorf("dev repos %v (the module's repo is the default)", got)
+	}
+	if got := cfg.GitHubRepos("prod"); len(got) != 2 {
+		t.Errorf("prod repos %v", got)
+	}
+	if ep := cfg.GitHubEndpoint(); ep.URL != "https://api.github.com" || !slices.Contains(cfg.CredentialFiles(), ep.BearerTokenFile) {
+		t.Errorf("endpoint %+v, credential files %v", ep, cfg.CredentialFiles())
+	}
+	cfg.Modules.GitHub.Enabled = false
+	if cfg.GitHubRepos("prod") != nil {
+		t.Error("repos with the module off")
+	}
+	for _, bad := range []string{
+		"environments: {dev: {github_repos: [not-a-repo]}}",
+		"environments: {dev: {github_repos: [a/b/c]}}",
+		"environments: {dev: {aws_region: moon-1}}",
+		"environments: {dev: {aws_profile: --debug}}",
+		"environments: {dev: {}}\nmodules: {github: {repo: 'x y/z'}}",
+		"environments: {dev: {}}\nmodules: {github: {url: 'http://u:p@ghe'}}",
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("%s: no error", bad)
+		}
+	}
+}

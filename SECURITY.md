@@ -38,6 +38,11 @@ to acknowledge reports within a few days.
   change being `destructive`, or any Terraform command in a directory that
   isn't one of the environment's `terraform_dirs`
 - Reading or writing a saved plan from the agent's shell or file tools
+- Making a GitHub tool reach a repository that isn't in the environment's
+  `github_repos`, send the GitHub token to any host but the configured API,
+  or re-run a workflow without an approved change
+- Making an AWS tool run with credentials other than the environment's
+  `aws_profile`, or run anything but its read-only calls
 
 ### The guard
 

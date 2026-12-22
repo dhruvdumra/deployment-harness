@@ -63,11 +63,16 @@ type Environment struct {
 	// K8sWriteContext, if set, is used for everything a change does (its
 	// dry run, re-checks and apply), so read tools can run with read-only
 	// credentials. Defaults to K8sContext.
-	K8sWriteContext string   `yaml:"k8s_write_context"`
-	Kubeconfig      string   `yaml:"kubeconfig"` // optional; default is kubectl's own lookup
-	AWSProfile      string   `yaml:"aws_profile"`
-	TerraformDirs   []string `yaml:"terraform_dirs"`
-	Autonomy        Autonomy `yaml:"autonomy"`
+	K8sWriteContext string `yaml:"k8s_write_context"`
+	Kubeconfig      string `yaml:"kubeconfig"` // optional; default is kubectl's own lookup
+	AWSProfile      string `yaml:"aws_profile"`
+	// AWSRegion is the region the AWS tools read (default: the profile's).
+	AWSRegion     string   `yaml:"aws_region"`
+	TerraformDirs []string `yaml:"terraform_dirs"`
+	// GitHubRepos are the repositories (owner/name) the GitHub tools may use
+	// in this environment. Default: modules.github.repo.
+	GitHubRepos []string `yaml:"github_repos"`
+	Autonomy    Autonomy `yaml:"autonomy"`
 	// Prometheus and Loki override the module's URL for this environment.
 	Prometheus *Endpoint `yaml:"prometheus"`
 	Loki       *Endpoint `yaml:"loki"`
@@ -132,6 +137,7 @@ func (c *Config) CredentialFiles() []string {
 	}
 	add(c.Modules.Prometheus.BearerTokenFile)
 	add(c.Modules.Loki.BearerTokenFile)
+	add(c.Modules.GitHub.BearerTokenFile)
 	for _, name := range c.EnvNames() {
 		e := c.Environments[name]
 		add(e.Kubeconfig)
@@ -152,10 +158,41 @@ func (e Environment) WriteContext() string {
 	return e.K8sContext
 }
 
-// ModuleGitHub configures the GitHub Actions module (Phase 6).
+// ModuleGitHub configures the GitHub tools.
 type ModuleGitHub struct {
-	Enabled bool   `yaml:"enabled"`
-	Repo    string `yaml:"repo"`
+	Enabled bool `yaml:"enabled"`
+	// Repo is the default repository (owner/name) for environments that
+	// don't list github_repos.
+	Repo string `yaml:"repo"`
+	// URL is the API base: https://api.github.com (default), or
+	// https://HOST/api/v3 for GitHub Enterprise Server.
+	URL string `yaml:"url"`
+	// BearerTokenFile holds the token. Give it read access to Actions and
+	// pull requests, and write access to Actions only if re-runs are wanted.
+	BearerTokenFile string `yaml:"bearer_token_file"`
+}
+
+// GitHubRepos are the repositories env may use, or nil when the module is off.
+func (c *Config) GitHubRepos(env string) []string {
+	if !c.Modules.GitHub.Enabled {
+		return nil
+	}
+	if r := c.Environments[env].GitHubRepos; len(r) > 0 {
+		return r
+	}
+	if c.Modules.GitHub.Repo != "" {
+		return []string{c.Modules.GitHub.Repo}
+	}
+	return nil
+}
+
+// GitHubEndpoint is the GitHub API with its token.
+func (c *Config) GitHubEndpoint() *Endpoint {
+	u := c.Modules.GitHub.URL
+	if u == "" {
+		u = "https://api.github.com"
+	}
+	return &Endpoint{URL: u, BearerTokenFile: c.Resolve(c.Modules.GitHub.BearerTokenFile)}
 }
 
 // ModuleHTTP configures an HTTP-backed module: Prometheus or Loki. URL,
@@ -188,8 +225,7 @@ type Runbooks struct {
 	Dirs []string `yaml:"dirs"`
 }
 
-// Modules toggles tool groups. Terraform, AWS and GitHub are parsed but not
-// implemented yet.
+// Modules toggles tool groups.
 type Modules struct {
 	K8s        bool         `yaml:"k8s"`
 	Terraform  bool         `yaml:"terraform"`
@@ -430,6 +466,26 @@ func (c *Config) validate() error {
 			if strings.TrimSpace(d) == "" || strings.HasPrefix(d, "-") {
 				errs = append(errs, fmt.Errorf("environments.%s.terraform_dirs: %q is not a directory", name, d))
 			}
+		}
+	}
+	repoRE := regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`)
+	if r := c.Modules.GitHub.Repo; r != "" && !repoRE.MatchString(r) {
+		errs = append(errs, fmt.Errorf("modules.github.repo: %q is not owner/name", r))
+	}
+	errs = append(errs, validEndpoint("modules.github", Endpoint{URL: c.Modules.GitHub.URL})...)
+	regionRE := regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-\d$`)
+	for _, name := range c.EnvNames() {
+		e := c.Environments[name]
+		for _, r := range e.GitHubRepos {
+			if !repoRE.MatchString(r) {
+				errs = append(errs, fmt.Errorf("environments.%s.github_repos: %q is not owner/name", name, r))
+			}
+		}
+		if e.AWSRegion != "" && !regionRE.MatchString(e.AWSRegion) {
+			errs = append(errs, fmt.Errorf("environments.%s.aws_region: %q is not an AWS region", name, e.AWSRegion))
+		}
+		if p := e.AWSProfile; p != "" && (strings.HasPrefix(p, "-") || strings.ContainsAny(p, " \t\n")) {
+			errs = append(errs, fmt.Errorf("environments.%s.aws_profile: %q is not a profile name", name, p))
 		}
 	}
 	for _, d := range c.Runbooks.Dirs {
